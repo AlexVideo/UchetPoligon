@@ -6,6 +6,11 @@ def _rnd_suffix(n=4) -> str:
     return "".join(random.choice(string.ascii_uppercase) for _ in range(n))
 
 def test_dao_end_to_end():
+    # Очищаем тестовые данные перед началом теста
+    import subprocess, sys
+    cleanup_script = os.path.join(os.path.dirname(__file__), "..", "cleanup_test_day.py")
+    subprocess.run([sys.executable, cleanup_script], check=True, capture_output=True)
+    
     db = Database()  # использует data/uchet.db
 
     # 1) Блоки и скважины

@@ -36,5 +36,5 @@ class AcidDistribution:
     date: DateStr
     block_id: int
     acid_tons: float
-    method: str = "VR-share"
+    method: str = "acid-meter-correction"
     note: str | None = None

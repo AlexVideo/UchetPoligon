@@ -11,6 +11,15 @@ cur.execute("DELETE FROM acid_distribution WHERE date=?", (DATE,))
 cur.execute("DELETE FROM daily_readings   WHERE date=?", (DATE,))
 cur.execute("DELETE FROM acid_levels      WHERE date=?", (DATE,))
 
+# Чистим все тестовые блоки и связанные данные
+test_patterns = ['B_TEST_%', 'B_TMP%']
+for pattern in test_patterns:
+    cur.execute(f"DELETE FROM well_mode_history WHERE well_id IN (SELECT id FROM wells WHERE block_id IN (SELECT id FROM blocks WHERE block_no LIKE '{pattern}'))")
+    cur.execute(f"DELETE FROM block_acidity_analyses WHERE block_id IN (SELECT id FROM blocks WHERE block_no LIKE '{pattern}')")
+    cur.execute(f"DELETE FROM metal_analyses WHERE block_id IN (SELECT id FROM blocks WHERE block_no LIKE '{pattern}')")
+    cur.execute(f"DELETE FROM wells WHERE block_id IN (SELECT id FROM blocks WHERE block_no LIKE '{pattern}')")
+    cur.execute(f"DELETE FROM blocks WHERE block_no LIKE '{pattern}'")
+
 # На всякий случай уберём тестовый бак, чтобы не было коллизий имён
 cur.execute("DELETE FROM acid_tanks WHERE name='ССК-1'")
 

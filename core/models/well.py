@@ -10,13 +10,14 @@ class Well:
     type: str  # 'PR' | 'VR' | 'OBS' | 'OTHER'  (design type)
     current_mode: str | None = None
     depth_m: float | None = None
+    diameter_mm: float | None = None
     filter_type: str | None = None
     coord_x: float | None = None
     coord_y: float | None = None
     coord_z: float | None = None
     filter_from_m: float | None = None
     filter_to_m: float | None = None
-    coord_sys: str | None = "local"
+    coord_sys: str | None = None
     status: str | None = "active"
 
 @dataclass

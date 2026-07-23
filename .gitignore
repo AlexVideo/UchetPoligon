@@ -1,16 +1,18 @@
-﻿.venv/
+.venv/
+.venv-old/
 __pycache__/
 .pytest_cache/
+*.pyc
+
 data/uchet.db
 *.sqlite
 *.db
 
 .vscode/
-
 *.docx
-
-.vscode/
-
-*.docx
+*.backup
+Draft Spec.txt
+Plan.txt
+reports/*.xlsx
 
 bootstrap.ps1
