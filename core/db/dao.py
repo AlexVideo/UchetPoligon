@@ -11,6 +11,16 @@ DEFAULT_DB = os.path.join(ROOT, "data", "uchet.db")
 def _row_factory(cursor, row):
     return {col[0]: row[idx] for idx, col in enumerate(cursor.description)}
 
+
+class ManagedConnection(sqlite3.Connection):
+    """Connection whose context manager also closes the SQLite handle."""
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
 # -------------------------------------------------------------------
 # Ошибки DAO
 # -------------------------------------------------------------------
@@ -68,7 +78,7 @@ class Database:
         self.db_path = db_path or DEFAULT_DB
 
     def connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path)
+        con = sqlite3.connect(self.db_path, factory=ManagedConnection)
         con.row_factory = _row_factory
         con.execute("PRAGMA foreign_keys = ON;")
         return con
@@ -163,7 +173,7 @@ class Database:
                 "coord_z": kw.get("coord_z", 0.0),
                 "filter_from_m": kw.get("filter_from_m", 0.0),
                 "filter_to_m": kw.get("filter_to_m", 0.0),
-                "coord_sys": kw.get("coord_sys", "local"),    # уже НЕ-NULL
+                "coord_sys": kw.get("coord_sys"),
                 "status": kw.get("status", "active"),         # уже НЕ-NULL
             }
         except Exception as e:
@@ -257,6 +267,45 @@ class Database:
             cur = self._exec(con, sql, values)
             return cur.lastrowid
 
+    def upsert_daily_reading(self, dr: dict) -> int:
+        """Сохраняет черновик показаний за сутки без создания дублей."""
+        required = ("date", "block_id", "well_id")
+        if any(dr.get(name) is None for name in required):
+            raise ValidationError("date, block_id and well_id are required")
+        fields = (
+            "date", "block_id", "well_id", "reading_time", "reading_time_prev",
+            "pr_counter_prev_eff", "pr_counter_curr", "pr_hours", "pr_downtime_h",
+            "vr_volume_m3", "vr_hours", "vr_downtime_h",
+            "daily_pr_debit_m3h", "daily_vr_injectivity_m3h",
+            "rvr_type_id", "comment", "status", "created_by",
+        )
+        values = tuple(dr.get(name) for name in fields)
+        columns = ", ".join(fields)
+        placeholders = ", ".join("?" for _ in fields)
+        updates = ", ".join(
+            f"{name}=excluded.{name}" for name in fields if name not in required
+        )
+        sql = f"""
+            INSERT INTO daily_readings({columns}) VALUES({placeholders})
+            ON CONFLICT(date, well_id) DO UPDATE SET {updates},
+                validated_by=NULL, validated_at=NULL,
+                approved_by=NULL, approved_at=NULL
+        """
+        with self.connect() as con:
+            self._exec(con, sql, values)
+            row = con.execute(
+                "SELECT id FROM daily_readings WHERE date=? AND well_id=?",
+                (dr["date"], dr["well_id"]),
+            ).fetchone()
+            con.execute(
+                """
+                UPDATE daily_summaries SET status='draft', approved_by=NULL,
+                    approved_at=NULL WHERE date=?
+                """,
+                (dr["date"],),
+            )
+            return int(row["id"])
+
     def daily_block_summary(self, date: str, block_id: int) -> dict | None:
         with self.connect() as con:
             cur = con.execute(
@@ -318,6 +367,7 @@ class Database:
         FROM metal_analyses
         WHERE block_id = ?
         AND well_id IS NULL
+        AND metal_gpl IS NOT NULL
         AND substr(date,1,10) <= ?
         ORDER BY substr(date,1,10) DESC, id DESC
         LIMIT 1
@@ -326,6 +376,7 @@ class Database:
         SELECT metal_gpl
         FROM metal_analyses
         WHERE block_id = ?
+        AND metal_gpl IS NOT NULL
         AND substr(date,1,10) <= ?
         ORDER BY substr(date,1,10) DESC, id DESC
         LIMIT 1
@@ -346,6 +397,7 @@ class Database:
         SELECT metal_gpl
         FROM metal_analyses
         WHERE well_id = ?
+        AND metal_gpl IS NOT NULL
         AND substr(date,1,10) <= ?
         ORDER BY substr(date,1,10) DESC, id DESC
         LIMIT 1
@@ -439,7 +491,7 @@ class Database:
 
 
     # ----------------------------------------------------------------
-    # Acid distribution (VR-share)
+    # Acid distribution (correction by block acid-meter proportions)
     # ----------------------------------------------------------------
     def compute_and_store_acid_distribution_vr_share(self, date: str) -> list[dict]:
         """
@@ -483,7 +535,7 @@ class Database:
                         VALUES(?,?,?,?,?)
                         ON CONFLICT(date, block_id) DO UPDATE SET
                         acid_tons=excluded.acid_tons, method=excluded.method, note=excluded.note
-                    """, (date, r["block_id"], acid_tons, "VR-share", None))
+                    """, (date, r["block_id"], acid_tons, "acid-meter-correction", None))
                     results.append({"block_id": r["block_id"], "acid_tons": acid_tons})
             else:
                 # нечего распределять — очистим записи на эту дату, чтобы не было мусора

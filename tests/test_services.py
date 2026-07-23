@@ -1,0 +1,187 @@
+from __future__ import annotations
+import pytest
+from core.db.dao import Database
+from core.services import ReadingsService, AcidService, ModeService
+from core.models.readings import DailyReading
+
+class TestReadingsService:
+    @pytest.fixture
+    def db(self): return Database()
+
+    @pytest.fixture
+    def service(self, db): return ReadingsService(db)
+
+    def test_calculate_pr_volume(self, service):
+        reading = DailyReading(
+            id=None, date="2025-07-15", block_id=1, well_id=1,
+            pr_counter_prev_eff=100.0, pr_counter_curr=150.0, pr_hours=10.0
+        )
+        assert service.calculate_pr_volume(reading) == 50.0
+
+    def test_calculate_pr_volume_counter_reset(self, service):
+        reading = DailyReading(
+            id=None, date="2025-07-15", block_id=1, well_id=1,
+            pr_counter_prev_eff=150.0, pr_counter_curr=50.0, pr_hours=10.0
+        )
+        assert service.calculate_pr_volume(reading) == 0.0
+
+    def test_calculate_pr_rate(self, service):
+        reading = DailyReading(
+            id=None, date="2025-07-15", block_id=1, well_id=1,
+            pr_counter_prev_eff=100.0, pr_counter_curr=150.0,
+            pr_hours=10.0, pr_downtime_h=2.0
+        )
+        assert service.calculate_pr_rate(reading) == 6.25  # 50 / 8
+
+    def test_calculate_pr_rate_no_operating_hours(self, service):
+        reading = DailyReading(
+            id=None, date="2025-07-15", block_id=1, well_id=1,
+            pr_counter_prev_eff=100.0, pr_counter_curr=100.0,
+            pr_hours=0.0, pr_downtime_h=0.0
+        )
+        assert service.calculate_pr_rate(reading) is None
+
+    def test_calculate_injectivity(self, service):
+        reading = DailyReading(
+            id=None, date="2025-07-15", block_id=1, well_id=1,
+            vr_volume_m3=100.0, vr_hours=8.0, vr_downtime_h=1.0
+        )
+        assert service.calculate_injectivity(reading) == 14.286  # округление 3 знака
+
+    def test_validate_reading(self, service):
+        reading = DailyReading(
+            id=None, date="2025-07-15", block_id=1, well_id=1,
+            pr_counter_prev_eff=100.0, pr_counter_curr=150.0,
+            pr_hours=25.0, vr_hours=8.0
+        )
+        res = service.validate_reading(reading)
+        assert not res["is_valid"]
+        assert any("превышают 24" in e for e in res["errors"])
+
+class TestAcidService:
+    @pytest.fixture
+    def db(self): return Database()
+
+    @pytest.fixture
+    def service(self, db): return AcidService(db)
+
+    def test_calculate_vr_share_allocation(self, service, db):
+        # Очищаем тестовые данные на эту дату
+        with db.connect() as con:
+            con.execute("DELETE FROM acid_levels WHERE date=?", ("2025-07-15",))
+            con.execute("DELETE FROM daily_readings WHERE date=?", ("2025-07-15",))
+            con.execute("DELETE FROM acid_distribution WHERE date=?", ("2025-07-15",))
+            con.commit()
+        
+        b1 = db.create_block("B_TEST_ACID1", area_m2=1000.0)
+        b2 = db.create_block("B_TEST_ACID2", area_m2=2000.0)
+        w1 = db.create_well(b1, "PR-1", "PR")
+        w2 = db.create_well(b2, "VR-1", "VR")
+
+        db.insert_daily_reading({
+            "date": "2025-07-15", "block_id": b1, "well_id": w1,
+            "vr_volume_m3": 30.0, "vr_hours": 5.0
+        })
+        db.insert_daily_reading({
+            "date": "2025-07-15", "block_id": b2, "well_id": w2,
+            "vr_volume_m3": 70.0, "vr_hours": 7.0
+        })
+
+        tank_id = db.insert_tank("TEST-TANK", capacity_t=100.0)
+        with db.connect() as con:
+            warehouse_id = con.execute(
+                "INSERT INTO acid_warehouses(name) VALUES ('TEST-ACID-WH')"
+            ).lastrowid
+            con.execute(
+                "UPDATE blocks SET acid_warehouse_id=? WHERE id IN (?,?)",
+                (warehouse_id, b1, b2),
+            )
+            con.execute(
+                "UPDATE acid_tanks SET warehouse_id=? WHERE id=?",
+                (warehouse_id, tank_id),
+            )
+            con.execute(
+                """
+                INSERT INTO acid_tank_density(date, tank_id, density_kg_m3)
+                VALUES ('2025-07-15', ?, 1000.0)
+                """,
+                (tank_id,),
+            )
+            for number, (block_id, preliminary) in enumerate(((b1, 3.0), (b2, 7.0)), start=1):
+                vr_pipeline = con.execute(
+                    "INSERT INTO vr_pipelines(block_id,pipeline_no,name) VALUES (?,1,?)",
+                    (block_id, f"TEST-ACID-VR-{number}"),
+                ).lastrowid
+                acid_pipeline = con.execute(
+                    """
+                    INSERT INTO acid_pipelines(block_id,pipeline_no,vr_pipeline_id,name)
+                    VALUES (?,1,?,?)
+                    """,
+                    (block_id, vr_pipeline, f"TEST-ACID-K-{number}"),
+                ).lastrowid
+                con.execute(
+                    """
+                    INSERT INTO acid_pipeline_readings(
+                        date,acid_pipeline_id,counter_prev_eff,counter_curr,volume_m3
+                    ) VALUES (?,?,0,?,?)
+                    """,
+                    ("2025-07-15", acid_pipeline, preliminary, preliminary),
+                )
+        db.insert_acid_level({
+            "date": "2025-07-15", "tank_id": tank_id,
+            "level_begin_t": 100.0, "level_end_t": 90.0,
+            "receipts_t": 0.0, "transfers_in_t": 0.0,
+            "transfers_out_t": 0.0, "adjustments_t": 0.0
+        })
+
+        alloc = service.calculate_vr_share_allocation("2025-07-15")
+        assert alloc["status"] == "allocated"
+        assert alloc["warehouse_consumption_t"] == 10.0
+        assert alloc["total_preliminary_t"] == 10.0
+        by_block = {b["block_id"]: b["acid_tons"] for b in alloc["blocks"]}
+        assert round(by_block[b1], 3) == 3.0
+        assert round(by_block[b2], 3) == 7.0
+        assert round(sum(by_block.values()), 3) == alloc["warehouse_consumption_t"]
+
+        # Если все текущие кислотные счётчики пусты, закрытие всё равно возможно:
+        # используются последние известные доли, а килограммовый остаток отдаётся
+        # последнему блоку, чтобы склад и блоки совпали точно.
+        assert service.store_acid_allocation("2025-07-15", alloc)
+        db.insert_acid_level({
+            "date": "2025-07-16", "tank_id": tank_id,
+            "level_begin_t": 90.0, "level_end_t": 79.999,
+            "receipts_t": 0.0, "transfers_in_t": 0.0,
+            "transfers_out_t": 0.0, "adjustments_t": 0.0,
+        })
+        fallback = service.calculate_vr_share_allocation("2025-07-16")
+        assert fallback["status"] == "allocated"
+        assert fallback["used_previous_shares_fallback"] is True
+        assert round(sum(row["acid_tons"] for row in fallback["blocks"]), 3) == 10.001
+
+class TestModeService:
+    @pytest.fixture
+    def db(self): return Database()
+
+    @pytest.fixture
+    def service(self, db): return ModeService(db)
+
+    def test_add_well_mode_interval(self, service, db):
+        b1 = db.create_block("B_TEST_MODE_1", area_m2=1000.0)
+        w1 = db.create_well(b1, "PR-1", "PR")
+        assert service.add_well_mode_interval(w1, "VR", "2025-07-01", "2025-07-31", "Тест")
+        assert service.get_well_mode_on_date(w1, "2025-07-15") == "VR"
+
+    def test_get_well_mode_on_date_default(self, service, db):
+        b1 = db.create_block("B_TEST_MODE_DEF_1", area_m2=1000.0)
+        w1 = db.create_well(b1, "VR-1", "VR")
+        assert service.get_well_mode_on_date(w1, "2025-07-15") == "VR"
+
+    def test_mode_history(self, service, db):
+        b1 = db.create_block("B_TEST_HISTORY_1", area_m2=1000.0)
+        w1 = db.create_well(b1, "PR-1", "PR")
+        service.add_well_mode_interval(w1, "PR", "2025-06-01", "2025-06-30")
+        service.add_well_mode_interval(w1, "VR", "2025-07-01", "2025-07-31")
+        hist = service.get_well_mode_history(w1)
+        assert len(hist) == 2
+        assert hist[0]["mode"] == "VR"
+        assert hist[1]["mode"] == "PR" 

@@ -4,12 +4,14 @@ import os, sqlite3, subprocess, sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PY = sys.executable
 
-def test_migrate_and_schema():
-    migrate = os.path.join(ROOT, "core", "db", "migrate.py")
-    res = subprocess.run([PY, migrate], capture_output=True, text=True)
+def test_migrate_and_schema(tmp_path):
+    db_path = str(tmp_path / "schema_smoke.db")
+    code = (
+        "from core.db.migrate import run_all; "
+        f"run_all({db_path!r})"
+    )
+    res = subprocess.run([PY, "-c", code], capture_output=True, text=True, cwd=ROOT)
     assert res.returncode == 0, res.stderr
-
-    db_path = os.path.join(ROOT, "data", "uchet.db")
     assert os.path.exists(db_path), "DB not created"
 
     conn = sqlite3.connect(db_path)
