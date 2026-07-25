@@ -4,6 +4,7 @@
 """
 
 import sys
+from io import BytesIO
 from pathlib import Path
 
 # Добавляем корневую папку в путь
@@ -15,6 +16,18 @@ try:
 
     # Схема обновляется до открытия первого соединения из интерфейса.
     run_all()
+
+    if "--smoke-test" in sys.argv:
+        from openpyxl import Workbook
+
+        from core.db.dao import Database
+
+        with Database().connect() as connection:
+            connection.execute("SELECT 1").fetchone()
+        workbook = Workbook()
+        workbook.active["A1"] = "Учёт Полигон"
+        workbook.save(BytesIO())
+        sys.exit(0)
 
     print("🚀 Запуск Qt6 GUI приложения Учёт Полигон...")
     print("📊 Суточный производственный учёт полигона")

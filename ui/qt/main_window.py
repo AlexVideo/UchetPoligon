@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from core.db.dao import Database
+from core.paths import resource_path
 from core.services import PipelineService, AcidService, ReadingsService, ModeService
 from core.version import __version__
 
@@ -45,7 +46,7 @@ class CustomTitleBar(QWidget):
         self.navigation_tabs = QTabBar()
         self.navigation_tabs.setDrawBase(False)
         self.navigation_tabs.setExpanding(False)
-        for title in ("Главная", "Ввод по блокам", "ССК"):
+        for title in ("Главная", "Ввод по блокам", "ССК", "РВР"):
             self.navigation_tabs.addTab(title)
         self.navigation_tabs.currentChanged.connect(
             lambda index: self.parent.open_primary_tab(index)
@@ -62,7 +63,7 @@ class CustomTitleBar(QWidget):
                 border-top-left-radius: 4px;
                 border-top-right-radius: 4px;
             }
-            QTabBar::tab:selected { background: #007ACC; }
+            QTabBar::tab:selected { background: palette(button); }
             QTabBar::tab:hover:!selected { background: #3F3F46; }
         """)
         
@@ -124,7 +125,7 @@ class CustomTitleBar(QWidget):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         
         # Загружаем SVG иконку
-        icon_path = Path(__file__).parent.parent.parent / icon_path
+        icon_path = resource_path(icon_path)
         if icon_path.exists():
             btn.setIcon(QIcon(str(icon_path)))
         
@@ -191,31 +192,13 @@ class MainWindow(QMainWindow):
                 border-top-right-radius: 4px;
             }
             QTabBar::tab:selected {
-                background-color: #007ACC;
+                background-color: palette(button);
             }
             QTabBar::tab:hover {
                 background-color: #3F3F46;
             }
             QLabel {
                 color: #FFFFFF;
-            }
-            QPushButton {
-                background-color: #007ACC;
-                color: #FFFFFF;
-                border: none;
-                padding: 8px 16px;
-                border-radius: 4px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #005A9E;
-            }
-            QPushButton:pressed {
-                background-color: #004578;
-            }
-            QPushButton:disabled {
-                background-color: #3F3F46;
-                color: #6B6B6B;
             }
             QComboBox {
                 background-color: #3F3F46;
@@ -295,6 +278,7 @@ class MainWindow(QMainWindow):
         self.dashboard_tab = self.create_dashboard_tab()
         self.daily_input_tab = self.create_daily_input_tab()
         self.acid_warehouse_tab = self.create_acid_warehouse_tab()
+        self.rvr_tab = self.create_rvr_tab()
         self.analyses_tab = self.create_analyses_tab()
         self.map_tab = self.create_map_tab()
         self.block_overview_tab = self.create_block_overview_tab()
@@ -302,9 +286,9 @@ class MainWindow(QMainWindow):
         self.reports_tab = self.create_reports_tab()
         self.structure_settings_tab = self.create_structure_settings_tab()
         self.regulations_tab = self.create_regulations_tab()
-        # В рабочей панели всегда видны три основных раздела. Остальные
+        # В рабочей панели всегда видны четыре основных раздела. Остальные
         # страницы доступны из меню приложения и не перегружают навигацию.
-        for index in range(3, self.tab_widget.count()):
+        for index in range(4, self.tab_widget.count()):
             self.tab_widget.setTabVisible(index, False)
         
         # Детальные окна открываются только из отчёта или меню.
@@ -316,6 +300,8 @@ class MainWindow(QMainWindow):
         self.daily_input_tab.data_changed.connect(self.dashboard_tab.refresh_data)
         self.acid_warehouse_tab.data_changed.connect(self.daily_input_tab.refresh)
         self.acid_warehouse_tab.data_changed.connect(self.dashboard_tab.refresh_data)
+        self.rvr_tab.data_changed.connect(self.dashboard_tab.refresh_data)
+        self.rvr_tab.data_changed.connect(self.block_overview_tab.refresh)
         self.analyses_tab.data_changed.connect(self.dashboard_tab.refresh_data)
         self.analyses_tab.data_changed.connect(self.block_overview_tab.refresh)
         self.structure_settings_tab.data_changed.connect(self.dashboard_tab.reload_structure)
@@ -330,7 +316,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.currentChanged.connect(self._sync_primary_navigation)
 
     def open_primary_tab(self, index: int) -> None:
-        if 0 <= index < 3 and hasattr(self, "tab_widget"):
+        if 0 <= index < 4 and hasattr(self, "tab_widget"):
             self.navigate_to(index)
 
     def navigate_to(self, index: int) -> None:
@@ -341,11 +327,13 @@ class MainWindow(QMainWindow):
         ):
             self.daily_input_tab.save_draft(notify=False, refresh_after=False)
         self.tab_widget.setCurrentIndex(index)
+        if hasattr(self, "rvr_tab") and self.tab_widget.widget(index) is self.rvr_tab:
+            self.rvr_tab.reload_all()
         if hasattr(self, "block_overview_tab") and self.tab_widget.widget(index) is self.block_overview_tab:
             self.block_overview_tab.refresh()
 
     def _sync_primary_navigation(self, index: int) -> None:
-        if 0 <= index < 3:
+        if 0 <= index < 4:
             tabs = self.title_bar.navigation_tabs
             tabs.blockSignals(True)
             tabs.setCurrentIndex(index)
@@ -357,6 +345,7 @@ class MainWindow(QMainWindow):
             "Суточная сводка",
             "Ввод/просмотр по блоку",
             "Склад серной кислоты",
+            "Ремонтно-восстановительные работы",
             "Анализы раствора ПР",
             "Карта блоков и скважин",
             "Обзор блоков за всё время",
@@ -369,7 +358,15 @@ class MainWindow(QMainWindow):
             action.triggered.connect(
                 lambda _checked=False, target=index: self.navigate_to(target)
             )
+        menu.addSeparator()
+        interface_action = menu.addAction("Настройки интерфейса…")
+        interface_action.triggered.connect(self.open_interface_settings)
         menu.exec(position)
+
+    def open_interface_settings(self) -> None:
+        from .dialogs.interface_settings_dialog import InterfaceSettingsDialog
+
+        InterfaceSettingsDialog(self).exec()
 
     def open_block_day(self, block_id: int, day: str):
         self.daily_input_tab.set_context(block_id, day)
@@ -398,6 +395,13 @@ class MainWindow(QMainWindow):
         from .tabs.acid_warehouse_tab import AcidWarehouseTab
         tab = AcidWarehouseTab(self.db)
         self.tab_widget.addTab(tab, "ССК")
+        return tab
+
+    def create_rvr_tab(self):
+        """Отдельный суточный ввод, журнал и справочник РВР."""
+        from .tabs.rvr_tab import RvrTab
+        tab = RvrTab(self.db)
+        self.tab_widget.addTab(tab, "РВР")
         return tab
 
     def create_analyses_tab(self):

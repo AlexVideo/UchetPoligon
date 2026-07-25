@@ -527,7 +527,12 @@ class DashboardService:
     def warehouse_summaries(self, day: str) -> list[dict]:
         from core.services.acid import AcidService
 
-        preliminary_rows = AcidService(self.db).get_preliminary_acid_by_block(day)
+        acid_service = AcidService(self.db)
+        preliminary_rows = acid_service.get_preliminary_acid_by_block(day)
+        control_by_warehouse = {
+            row["warehouse_id"]: row
+            for row in acid_service.warehouse_control_sheet(day)
+        }
         preliminary_by_warehouse: dict[int | None, float] = defaultdict(float)
         meter_rows_by_warehouse: dict[int | None, int] = defaultdict(int)
         for row in preliminary_rows:
@@ -609,6 +614,26 @@ class DashboardService:
                     + float(level["adjustments_t"] or 0)
                     - float(level["level_end_t"] or 0)
                 )
+            control = control_by_warehouse.get(warehouse_id, {})
+            cppr = control.get("cppr_consumption_t")
+            polygon = (
+                consumption - float(cppr or 0.0)
+                if levels_complete and cppr is not None
+                else (
+                    preliminary_by_warehouse[warehouse_id]
+                    if meter_rows_by_warehouse[warehouse_id] > 0
+                    else None
+                )
+            )
+            estimated_total = (
+                consumption
+                if levels_complete
+                else (
+                    polygon + float(cppr or 0.0)
+                    if polygon is not None and cppr is not None
+                    else polygon
+                )
+            )
             result.append(
                 {
                     "warehouse_id": warehouse_id,
@@ -616,14 +641,17 @@ class DashboardService:
                     "previous_balance_t": _sum(begin_values) if begin_values else None,
                     "receipts_t": receipts if group_deliveries else (0.0 if begin_values else None),
                     "current_balance_t": _sum(end_values) if levels_complete else None,
-                    "consumption_t": (
-                        consumption
-                        if levels_complete
-                        else (
-                            preliminary_by_warehouse[warehouse_id]
-                            if meter_rows_by_warehouse[warehouse_id] > 0
-                            else None
+                    "consumption_t": estimated_total,
+                    "cppr_consumption_t": cppr,
+                    "polygon_consumption_t": polygon,
+                    "q_total_consumption_t": control.get("q_total_consumption_t"),
+                    "q_total_delta_t": (
+                        (
+                            float(control["q_total_consumption_t"]) - polygon
                         )
+                        if control.get("q_total_consumption_t") is not None
+                        and polygon is not None
+                        else None
                     ),
                     "truck_count": len(group_deliveries),
                     "tank_count": len(group_tanks),
@@ -651,6 +679,37 @@ class DashboardService:
             for order, item_id in enumerate(ids, start=1):
                 con.execute(
                     "UPDATE blocks SET dashboard_order=? WHERE id=?", (order, item_id)
+                )
+
+    def dashboard_order_rows(self) -> list[dict]:
+        with self.db.connect() as con:
+            return list(con.execute(
+                """
+                SELECT id,block_no,COALESCE(dashboard_hidden,0) AS hidden
+                FROM blocks
+                WHERE COALESCE(status,'active')='active'
+                ORDER BY dashboard_order,block_no
+                """
+            ))
+
+    def save_dashboard_order(self, block_ids: list[int]) -> None:
+        if len(block_ids) != len(set(block_ids)):
+            raise ValueError("Блок указан в порядке дважды")
+        with self.db.connect() as con:
+            valid = {
+                int(row["id"]) for row in con.execute(
+                    """
+                    SELECT id FROM blocks
+                    WHERE COALESCE(status,'active')='active'
+                    """
+                )
+            }
+            if set(block_ids) != valid:
+                raise ValueError("Состав блоков изменился. Откройте настройку заново")
+            for order, block_id in enumerate(block_ids, start=1):
+                con.execute(
+                    "UPDATE blocks SET dashboard_order=? WHERE id=?",
+                    (order, block_id),
                 )
 
     def set_block_hidden(self, block_id: int, hidden: bool) -> None:

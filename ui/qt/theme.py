@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
+from PyQt6.QtCore import QEvent, QObject, QSettings, QTimer, Qt
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication, QAbstractScrollArea, QComboBox
+
+
+DEFAULT_BUTTON_COLOR = "#4B5D68"
 
 
 DARK_STYLESHEET = """
@@ -105,14 +108,14 @@ QTableCornerButton::section {
     border-bottom: 1px solid #454545;
 }
 QPushButton {
-    background-color: #0E639C;
+    background-color: __BUTTON__;
     color: #FFFFFF;
-    border: 1px solid #1177BB;
+    border: 1px solid __BUTTON_BORDER__;
     border-radius: 4px;
     padding: 6px 12px;
 }
-QPushButton:hover { background-color: #1177BB; }
-QPushButton:pressed { background-color: #094C78; }
+QPushButton:hover { background-color: __BUTTON_HOVER__; }
+QPushButton:pressed { background-color: __BUTTON_PRESSED__; }
 QPushButton:disabled {
     background-color: #343434;
     color: #A0A0A0;
@@ -123,7 +126,11 @@ QMenu, QMenuBar {
     color: #F2F2F2;
 }
 QMenu::item:selected, QMenuBar::item:selected {
-    background-color: #0E639C;
+    background-color: __BUTTON__;
+    color: #FFFFFF;
+}
+QTabBar::tab:selected {
+    background-color: __BUTTON__;
     color: #FFFFFF;
 }
 QToolTip {
@@ -197,6 +204,53 @@ QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
 }
 QScrollBar::handle:hover { background: #707070; }
 """
+
+
+def interface_settings() -> QSettings:
+    return QSettings("UchetPoligon", "Interface")
+
+
+def saved_button_color() -> str:
+    value = str(
+        interface_settings().value("button_color", DEFAULT_BUTTON_COLOR)
+    ).strip()
+    color = QColor(value)
+    return color.name().upper() if color.isValid() else DEFAULT_BUTTON_COLOR
+
+
+def set_saved_button_color(color_text: str) -> str:
+    color = QColor(color_text)
+    if not color.isValid():
+        raise ValueError("Цвет кнопок должен быть указан в формате #RRGGBB")
+    normalized = color.name().upper()
+    settings = interface_settings()
+    settings.setValue("button_color", normalized)
+    settings.sync()
+    return normalized
+
+
+def stylesheet_for_button_color(color_text: str) -> str:
+    base = QColor(color_text)
+    if not base.isValid():
+        base = QColor(DEFAULT_BUTTON_COLOR)
+    hover = base.lighter(116)
+    pressed = base.darker(118)
+    border = base.lighter(130)
+    return (
+        DARK_STYLESHEET
+        .replace("__BUTTON__", base.name())
+        .replace("__BUTTON_HOVER__", hover.name())
+        .replace("__BUTTON_PRESSED__", pressed.name())
+        .replace("__BUTTON_BORDER__", border.name())
+    )
+
+
+def apply_button_color(app: QApplication, color_text: str | None = None) -> None:
+    color = color_text or saved_button_color()
+    app.setStyleSheet(stylesheet_for_button_color(color))
+    palette = app.palette()
+    palette.setColor(QPalette.ColorRole.Button, QColor(color))
+    app.setPalette(palette)
 
 
 def configure_combo_popup(combo: QComboBox) -> None:
@@ -292,7 +346,7 @@ def apply_dark_theme(app: QApplication) -> None:
         QColor("#A0A0A0"),
     )
     app.setPalette(palette)
-    app.setStyleSheet(DARK_STYLESHEET)
+    apply_button_color(app)
     manager = _ComboPopupManager(app)
     app.installEventFilter(manager)
     app._combo_popup_manager = manager

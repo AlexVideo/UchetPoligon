@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QPainter
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QDoubleSpinBox, QHBoxLayout, QHeaderView,
-    QLabel, QPushButton, QStyledItemDelegate, QStyleOptionViewItem,
+    QLabel, QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTabWidget, QTableWidget, QTableWidgetItem, QGridLayout, QVBoxLayout, QWidget,
 )
 
 from core.services.block_overview import BlockOverviewService
+from core.services.rvr import RvrService
 from ui.qt.dialogs.well_order_dialog import edit_well_order
 from ui.qt.dialogs.block_overview_settings_dialog import BlockOverviewSettingsDialog
 
 
 HEADER_COLOR_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+RVR_COLORS_ROLE = int(Qt.ItemDataRole.UserRole) + 2
 
 
 class VerticalValueDelegate(QStyledItemDelegate):
@@ -42,6 +44,36 @@ class VerticalValueDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class RvrValueDelegate(QStyledItemDelegate):
+    """Рисует цвет РВР поверх табличной темы, не скрывая число."""
+
+    def paint(self, painter: QPainter, option, index):
+        colors = index.data(RVR_COLORS_ROLE) or []
+        if not colors:
+            super().paint(painter, option, index)
+            return
+        painter.save()
+        segment_width = option.rect.width() / len(colors)
+        for position, color_text in enumerate(colors):
+            left = option.rect.left() + position * segment_width
+            rect = QRectF(
+                left, option.rect.top(), segment_width + 0.5, option.rect.height()
+            )
+            painter.fillRect(rect, QColor(color_text))
+        painter.setFont(index.data(Qt.ItemDataRole.FontRole) or option.font)
+        average_lightness = sum(QColor(color).lightness() for color in colors) / len(colors)
+        painter.setPen(QColor("#111111") if average_lightness > 150 else QColor("#FFFFFF"))
+        painter.drawText(
+            option.rect.adjusted(2, 0, -2, 0),
+            Qt.AlignmentFlag.AlignCenter,
+            str(index.data(Qt.ItemDataRole.DisplayRole) or ""),
+        )
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.setPen(QPen(QColor("#FFFFFF"), 2))
+            painter.drawRect(option.rect.adjusted(1, 1, -2, -2))
+        painter.restore()
+
+
 class WellHistoryGrid(QWidget):
     """Матрица «скважины по столбцам, даты по строкам» с закреплённой шапкой."""
 
@@ -66,6 +98,7 @@ class WellHistoryGrid(QWidget):
         self.fixed_body.setColumnWidth(0, fixed_width - 2)
         self.fixed_header.setItemDelegate(VerticalValueDelegate(self.fixed_header))
         self.header_table.setItemDelegate(VerticalValueDelegate(self.header_table))
+        self.body_table.setItemDelegate(RvrValueDelegate(self.body_table))
         for table in (self.fixed_header, self.header_table):
             table.setFixedHeight(5 * 48 + 3)
             table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -115,8 +148,10 @@ class WellHistoryGrid(QWidget):
             self.header_table.setColumnWidth(column, size)
 
     def set_data(
-        self, row_keys, labels, wells, metric_rows, matrix, number_formatter, settings
+        self, row_keys, labels, wells, metric_rows, matrix, number_formatter, settings,
+        cell_events=None,
     ):
+        cell_events = cell_events or {}
         source = {
             key: {"label": label, "values": values}
             for key, label, values in zip(row_keys, labels, metric_rows)
@@ -184,6 +219,20 @@ class WellHistoryGrid(QWidget):
                 item = QTableWidgetItem(number_formatter(value, 1))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 item.setFont(data_font)
+                events = cell_events.get(
+                    (str(values[0]), int(wells[column]["id"])), []
+                )
+                if events:
+                    item.setData(
+                        RVR_COLORS_ROLE, [event["color"] for event in events]
+                    )
+                    item.setToolTip(
+                        "\n".join(
+                            f"{event['short_code']} — {event['type_name']}"
+                            + (f": {event['note']}" if event.get("note") else "")
+                            for event in events
+                        )
+                    )
                 self.body_table.setItem(row, column, item)
 
 
@@ -192,6 +241,7 @@ class BlockOverviewTab(QWidget):
         super().__init__(parent)
         self.db = db
         self.service = BlockOverviewService(db)
+        self.rvr_service = RvrService(db)
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 7, 8, 8)
         controls = QHBoxLayout()
@@ -331,6 +381,7 @@ class BlockOverviewTab(QWidget):
         return "—" if value is None else f"{float(value):,.{decimals}f}"
 
     def _fill_well_grids(self, block_id, pr_rows, vr_rows):
+        rvr_cells = self.rvr_service.cell_events(block_id)
         pr_wells, _dates, pr_matrix = self.service.history_matrix(block_id, "PR")
         pr_by_id = {int(row["id"]): row for row in pr_rows}
         self.pr_grid.set_data(
@@ -347,6 +398,7 @@ class BlockOverviewTab(QWidget):
             pr_matrix,
             self._number,
             self.service.grid_settings("PR"),
+            rvr_cells,
         )
         vr_wells, _dates, vr_matrix = self.service.history_matrix(block_id, "VR")
         vr_by_id = {int(row["id"]): row for row in vr_rows}
@@ -364,6 +416,7 @@ class BlockOverviewTab(QWidget):
             vr_matrix,
             self._number,
             self.service.grid_settings("VR"),
+            rvr_cells,
         )
         daily = self.service.daily_totals(block_id)
         self.daily_table.setRowCount(len(daily))

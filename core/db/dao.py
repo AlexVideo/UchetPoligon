@@ -2,11 +2,12 @@ from __future__ import annotations
 import os
 import sqlite3
 
+from core.paths import DB_PATH
+
 # -------------------------------------------------------------------
 # Пути и базовые настройки
 # -------------------------------------------------------------------
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-DEFAULT_DB = os.path.join(ROOT, "data", "uchet.db")
+DEFAULT_DB = str(DB_PATH)
 
 def _row_factory(cursor, row):
     return {col[0]: row[idx] for idx, col in enumerate(cursor.description)}
@@ -541,7 +542,6 @@ class Database:
                 # нечего распределять — очистим записи на эту дату, чтобы не было мусора
                 self._exec(con, "DELETE FROM acid_distribution WHERE date=?", (date,))
             return results
-
 
 
 

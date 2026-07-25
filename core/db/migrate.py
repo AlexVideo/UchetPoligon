@@ -6,11 +6,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-
-ROOT = Path(__file__).resolve().parents[2]
-SQL_DIR = ROOT / "app" / "sql"
-DATA_DIR = ROOT / "data"
-DB_PATH = DATA_DIR / "uchet.db"
+from core.paths import DATA_DIR, DB_PATH, SQL_DIR
 
 _ALTER_ADD_COLUMN = re.compile(
     r"(?im)^\s*ALTER\s+TABLE\s+([\w\"]+)\s+ADD\s+COLUMN\s+([\w\"]+)\s+([^;]+);"
