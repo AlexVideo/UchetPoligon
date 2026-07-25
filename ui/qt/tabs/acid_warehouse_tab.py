@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QInputDialog,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -202,6 +203,18 @@ class AcidWarehouseTab(QWidget):
         "ССК",
         "Масса, т",
     )
+    CONTROL_COLUMNS = (
+        "ССК",
+        "Назначение",
+        "Qобщ предыдущий, м³",
+        "Qобщ текущий, м³",
+        "Разница, м³",
+        "Плотность, кг/м³",
+        "Qобщ, т",
+        "ЦППР, т",
+        "На полигон по балансу, т",
+        "Отклонение Qобщ, т",
+    )
 
     def __init__(self, db: Database | None = None):
         super().__init__()
@@ -211,11 +224,17 @@ class AcidWarehouseTab(QWidget):
         self._warehouse_id: int | None = None
         self._level_rows: list[dict] = []
         self._delivery_ids: list[int] = []
+        self._control_rows: list[dict] = []
         self._updating_levels = False
+        self._updating_controls = False
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(600)
         self._autosave_timer.timeout.connect(self._autosave_levels)
+        self._control_autosave_timer = QTimer(self)
+        self._control_autosave_timer.setSingleShot(True)
+        self._control_autosave_timer.setInterval(600)
+        self._control_autosave_timer.timeout.connect(self._autosave_controls)
         self._build_ui()
         self.refresh()
 
@@ -237,6 +256,25 @@ class AcidWarehouseTab(QWidget):
         self.balance_label = QLabel()
         self.balance_label.setStyleSheet("padding: 8px; background: #252526;")
         layout.addWidget(self.balance_label)
+
+        control_header = QHBoxLayout()
+        control_header.addWidget(QLabel(
+            "Контроль подачи: Qобщ хранится как накопительный счётчик и "
+            "не влияет на распределение кислоты"
+        ))
+        control_header.addStretch()
+        self.cppr_supplier_button = QPushButton("Назначить ССК для ЦППР")
+        self.cppr_supplier_button.clicked.connect(self.assign_cppr_supplier)
+        control_header.addWidget(self.cppr_supplier_button)
+        layout.addLayout(control_header)
+        self.control_table = QTableWidget(0, len(self.CONTROL_COLUMNS))
+        self.control_table.setHorizontalHeaderLabels(self.CONTROL_COLUMNS)
+        self.control_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.control_table.horizontalHeader().setStretchLastSection(True)
+        self.control_table.itemChanged.connect(self._control_changed)
+        layout.addWidget(self.control_table)
 
         level_header = QHBoxLayout()
         level_header.addWidget(QLabel(
@@ -291,9 +329,42 @@ class AcidWarehouseTab(QWidget):
         text = item.text().strip().replace(",", ".") if item else ""
         return float(text) if text else None
 
+    def _control_number(self, row: int, column: int) -> float | None:
+        item = self.control_table.item(row, column)
+        text = item.text().strip().replace(",", ".") if item else ""
+        return float(text) if text else None
+
     def refresh(self) -> None:
         day = self.selected_date()
         self.title_label.setText("Склады серной кислоты — все ССК")
+        self._control_rows = self.service.warehouse_control_sheet(day)
+        self._updating_controls = True
+        self.control_table.blockSignals(True)
+        self.control_table.setRowCount(len(self._control_rows))
+        for row_index, control in enumerate(self._control_rows):
+            values = (
+                control["warehouse_name"],
+                "Подаёт в ЦППР" if control["supplies_cppr"] else "Только полигон",
+                self._format_optional(control["previous_q_total_counter_m3"], 3),
+                self._format_optional(control["q_total_counter_m3"], 3),
+                self._format_optional(control["q_total_volume_m3"], 3),
+                self._format_optional(control["density_kg_m3"], 1),
+                self._format_optional(control["q_total_consumption_t"], 3),
+                self._format_optional(control["cppr_consumption_t"], 3),
+                self._format_optional(control["polygon_consumption_t"], 3),
+                self._format_optional(control["q_total_delta_t"], 3),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                editable = column == 3 or (
+                    column == 7 and control["supplies_cppr"]
+                )
+                if not editable:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.control_table.setItem(row_index, column, item)
+        self.control_table.blockSignals(False)
+        self._updating_controls = False
+
         self._level_rows = self.service.level_sheet(day)
         self._updating_levels = True
         self.level_table.blockSignals(True)
@@ -336,6 +407,12 @@ class AcidWarehouseTab(QWidget):
             if approved
             else QAbstractItemView.EditTrigger.AllEditTriggers
         )
+        self.control_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+            if approved
+            else QAbstractItemView.EditTrigger.AllEditTriggers
+        )
+        self.cppr_supplier_button.setEnabled(not approved)
         for button in (
             self.add_delivery_button,
             self.delete_delivery_button,
@@ -343,10 +420,75 @@ class AcidWarehouseTab(QWidget):
             button.setEnabled(not approved)
         self.balance_label.setText(
             f"Факт склада: {state['warehouse_consumption_t']:.3f} т  |  "
-            f"Распределено: {state['distributed_t']:.3f} т  |  "
+            f"ЦППР: {state['cppr_consumption_t']:.3f} т  |  "
+            f"На полигон: {state['polygon_consumption_t']:.3f} т  |  "
+            f"Распределено по блокам: {state['distributed_t']:.3f} т  |  "
             f"Δ: {state['delta_t']:.3f} т  |  Статус: {state['status']}"
             f"{' (только просмотр)' if approved else ''}"
         )
+
+    @staticmethod
+    def _format_optional(value, decimals: int) -> str:
+        return "" if value is None else f"{float(value):.{decimals}f}"
+
+    def assign_cppr_supplier(self) -> None:
+        warehouses = self.service.list_warehouses()
+        if not warehouses:
+            return
+        labels = ["Не назначен", *[row["name"] for row in warehouses]]
+        current = next(
+            (
+                index + 1
+                for index, row in enumerate(warehouses)
+                if row["supplies_cppr"]
+            ),
+            0,
+        )
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "ССК для ЦППР",
+            "Какой склад подаёт кислоту в ЦППР:",
+            labels,
+            current,
+            False,
+        )
+        if not accepted:
+            return
+        warehouse_id = None
+        if selected != "Не назначен":
+            warehouse_id = next(
+                row["id"] for row in warehouses if row["name"] == selected
+            )
+        self.service.set_cppr_supplier(warehouse_id)
+        self.data_changed.emit()
+        self.refresh()
+
+    def _control_changed(self, item: QTableWidgetItem) -> None:
+        if self._updating_controls or item.column() not in (3, 7):
+            return
+        self._control_autosave_timer.start()
+
+    def _autosave_controls(self) -> None:
+        if self._updating_controls:
+            return
+        try:
+            for row_index, control in enumerate(self._control_rows):
+                self.service.upsert_warehouse_control(
+                    self.selected_date(),
+                    control["warehouse_id"],
+                    self._control_number(row_index, 3),
+                    (
+                        self._control_number(row_index, 7)
+                        if control["supplies_cppr"]
+                        else None
+                    ),
+                )
+            self.service.recalculate_and_store(self.selected_date())
+            self.data_changed.emit()
+            self.refresh()
+        except Exception as exc:
+            QMessageBox.warning(self, "Проверьте данные ССК", str(exc))
+            self.refresh()
     def _level_changed(self, item: QTableWidgetItem) -> None:
         if self._updating_levels or item.column() not in (2, 5):
             return

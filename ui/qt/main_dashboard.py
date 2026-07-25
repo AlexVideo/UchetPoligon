@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from core.services.dashboard import DashboardService
 from core.services.daily_workflow import DailyWorkflowService
 from core.services.regulations import RegulationService
+from core.services.rvr import RvrService
 
 
 class NumericItem(QTableWidgetItem):
@@ -92,9 +93,19 @@ class MainDashboard(QWidget):
         ("Склад серной кислоты", "name"),
         ("Остаток прошлый, т", "previous_balance_t"),
         ("Приход, т", "receipts_t"),
-        ("Расход, т", "consumption_t"),
+        ("Расход общий, т", "consumption_t"),
+        ("ЦППР, т", "cppr_consumption_t"),
+        ("На полигон, т", "polygon_consumption_t"),
+        ("Qобщ, т", "q_total_consumption_t"),
+        ("Δ Qобщ, т", "q_total_delta_t"),
         ("Остаток текущий, т", "current_balance_t"),
         ("Машин", "truck_count"),
+    )
+    RVR_COLUMNS = (
+        ("Обозначение", "short_code"),
+        ("Вид РВР", "type_name"),
+        ("Скважины", "wells_text"),
+        ("Количество", "count"),
     )
 
     def __init__(self, db):
@@ -103,6 +114,7 @@ class MainDashboard(QWidget):
         self.dashboard_service = DashboardService(db)
         self.workflow_service = DailyWorkflowService(db)
         self.regulation_service = RegulationService(db)
+        self.rvr_service = RvrService(db)
         self.settings = QSettings("UchetPoligon", "DailyDashboard")
         if self.settings.value("schema/block_columns") != "daily_regulations_v1":
             self.settings.remove("sort/blocks")
@@ -199,14 +211,24 @@ class MainDashboard(QWidget):
         self.flank_table = self.summary_table
         self.warehouse_table = self._make_table("warehouses", self.WAREHOUSE_COLUMNS)
         self.warehouse_table.cellClicked.connect(self._warehouse_clicked)
+        self.rvr_table = self._make_table("rvr", self.RVR_COLUMNS)
+        self.rvr_empty_label = QLabel("РВР за прошедшие сутки не проводился")
+        self.rvr_empty_label.setStyleSheet(
+            "padding:8px;background:#252526;border:1px solid #454545;"
+        )
         block_section = self._section("Все блоки", self.block_table)
         summary_section = self._section(
             "Сводка по флангам и полигону", self.summary_table
         )
         warehouse_section = self._section("Склады серной кислоты", self.warehouse_table)
+        self.rvr_section = self._section(
+            "Ремонтно-восстановительные работы за сутки", self.rvr_table
+        )
         root.addWidget(block_section)
         root.addWidget(summary_section)
         root.addWidget(warehouse_section)
+        root.addWidget(self.rvr_section)
+        root.addWidget(self.rvr_empty_label)
         root.addStretch()
 
     def toggle_filters(self) -> None:
@@ -236,10 +258,16 @@ class MainDashboard(QWidget):
             empty = hidden_menu.addAction("Скрытых блоков нет")
             empty.setEnabled(False)
         menu.addSeparator()
-        menu.addAction("Переместить выбранный блок выше", lambda: self.move_selected_block(-1))
-        menu.addAction("Переместить выбранный блок ниже", lambda: self.move_selected_block(1))
-        menu.addAction("Вернуть произвольный порядок", self.restore_manual_order)
+        menu.addAction("Настройка порядка строк…", self.edit_block_order)
         menu.exec(self.tools_button.mapToGlobal(self.tools_button.rect().bottomLeft()))
+
+    def edit_block_order(self) -> None:
+        from ui.qt.dialogs.block_order_dialog import BlockOrderDialog
+
+        dialog = BlockOrderDialog(self.dashboard_service, self)
+        if dialog.exec():
+            self._disable_sort(self.block_table)
+            self.refresh_data()
 
     def _filter_combo(self, placeholder: str) -> QComboBox:
         combo = QComboBox()
@@ -325,7 +353,9 @@ class MainDashboard(QWidget):
             widths = {
                 "blocks": (90, 66, 78, 105, 82, 82, 88, 82, 82, 88, 78, 88, 76, 86, 94, 72, 72, 76, 84, 74, 74, 74),
                 "summary": (105, 82, 92, 78, 88, 76, 86, 94, 72, 72, 76, 84),
-                "warehouses": (150, 105, 82, 82, 105, 55),
+                "warehouses": (
+                    150, 105, 82, 92, 72, 90, 78, 82, 105, 55
+                ),
             }.get(name, ())
             for column, width in enumerate(widths):
                 table.setColumnWidth(column, width)
@@ -367,7 +397,7 @@ class MainDashboard(QWidget):
 
     @staticmethod
     def _header_settings_key(name: str) -> str:
-        version = "v4" if name == "blocks" else ("v3" if name == "warehouses" else "v2")
+        version = "v4" if name in ("blocks", "warehouses") else "v2"
         return f"header_compact_{version}/{name}"
 
     def _show_column_menu(self, table: QTableWidget, point) -> None:
@@ -513,6 +543,10 @@ class MainDashboard(QWidget):
             "previous_balance_t": complete_total("previous_balance_t"),
             "receipts_t": complete_total("receipts_t"),
             "consumption_t": complete_total("consumption_t"),
+            "cppr_consumption_t": complete_total("cppr_consumption_t"),
+            "polygon_consumption_t": complete_total("polygon_consumption_t"),
+            "q_total_consumption_t": complete_total("q_total_consumption_t"),
+            "q_total_delta_t": complete_total("q_total_delta_t"),
             "current_balance_t": complete_total("current_balance_t"),
             "truck_count": sum(int(row.get("truck_count") or 0) for row in self._warehouse_rows),
         }
@@ -521,6 +555,12 @@ class MainDashboard(QWidget):
             self.WAREHOUSE_COLUMNS,
             [*self._warehouse_rows, warehouse_total],
         )
+        rvr_rows = self.rvr_service.daily_summary(day)
+        for row in rvr_rows:
+            row["wells_text"] = "; ".join(row["wells"])
+        self._fill_table(self.rvr_table, self.RVR_COLUMNS, rvr_rows)
+        self.rvr_section.setVisible(bool(rvr_rows))
+        self.rvr_empty_label.setVisible(not rvr_rows)
         status = self.workflow_service.get_workflow_status(day)
         summary = status.get("summary") or {}
         state = summary.get("status", "не начаты")
@@ -539,18 +579,27 @@ class MainDashboard(QWidget):
         table.setSortingEnabled(False)
         table.setRowCount(len(rows))
         text_keys = {
-            "block_no", "flank", "warehouse", "cell", "site", "collectors", "name"
+            "block_no", "flank", "warehouse", "cell", "site", "collectors",
+            "name", "short_code", "type_name", "wells_text",
         }
         for row_index, row in enumerate(rows):
             for column_index, (_title, key) in enumerate(columns):
                 value = row.get(key)
                 if key in text_keys:
                     item = QTableWidgetItem("" if value is None else str(value))
+                    if key in ("short_code", "type_name") and row.get("color"):
+                        color = QColor(row["color"])
+                        item.setBackground(color)
+                        item.setForeground(
+                            QColor("#111111")
+                            if color.lightness() > 150
+                            else QColor("#FFFFFF")
+                        )
                     if key in ("block_no", "name"):
                         item.setForeground(QBrush(QColor("#4FC1FF")))
                         item.setToolTip("Нажмите, чтобы открыть подробные данные")
                 else:
-                    if key == "truck_count":
+                    if key in ("truck_count", "count"):
                         decimals = 0
                     elif key in (
                         "vr_regulation_m3h",
@@ -604,6 +653,7 @@ class MainDashboard(QWidget):
             self.block_table,
             self.summary_table,
             self.warehouse_table,
+            self.rvr_table,
         ):
             self._fit_table_height(table)
 

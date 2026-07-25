@@ -158,6 +158,37 @@ class TestAcidService:
         assert fallback["used_previous_shares_fallback"] is True
         assert round(sum(row["acid_tons"] for row in fallback["blocks"]), 3) == 10.001
 
+        # ЦППР вычитается из баланса до распределения по блокам.
+        # Qобщ хранится и пересчитывается в тонны, но результат не меняет.
+        service.set_cppr_supplier(warehouse_id)
+        assert service.validate_cppr_consumption("2025-07-15")[0][
+            "type"
+        ] == "missing_cppr_consumption"
+        service.upsert_warehouse_control(
+            "2025-07-14", warehouse_id, 100.0, 0.0
+        )
+        service.upsert_warehouse_control(
+            "2025-07-15", warehouse_id, 105.0, 2.0
+        )
+        controlled = service.calculate_vr_share_allocation("2025-07-15")
+        assert controlled["warehouse_consumption_t"] == 10.0
+        assert controlled["cppr_consumption_t"] == 2.0
+        assert controlled["polygon_consumption_t"] == 8.0
+        assert round(sum(row["acid_tons"] for row in controlled["blocks"]), 3) == 8.0
+        control = {
+            row["warehouse_id"]: row
+            for row in service.warehouse_control_sheet("2025-07-15")
+        }[warehouse_id]
+        assert control["q_total_volume_m3"] == 5.0
+        assert control["q_total_consumption_t"] == 5.0
+        assert control["q_total_delta_t"] == -3.0
+        service.set_cppr_supplier(None)
+        with db.connect() as con:
+            con.execute(
+                "DELETE FROM acid_warehouse_daily_control WHERE warehouse_id=?",
+                (warehouse_id,),
+            )
+
 class TestModeService:
     @pytest.fixture
     def db(self): return Database()

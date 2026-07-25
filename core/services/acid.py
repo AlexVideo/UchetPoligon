@@ -29,8 +29,182 @@ class AcidService:
     def list_warehouses(self) -> list[dict]:
         with self.db.connect() as con:
             return list(con.execute(
-                "SELECT id, name FROM acid_warehouses WHERE status='active' ORDER BY name"
+                """
+                SELECT id, name, supplies_cppr
+                FROM acid_warehouses
+                WHERE status='active'
+                ORDER BY name
+                """
             ))
+
+    def set_cppr_supplier(self, warehouse_id: int | None) -> None:
+        """Назначает единственный ССК, подающий кислоту в ЦППР."""
+        with self.db.connect() as con:
+            con.execute("UPDATE acid_warehouses SET supplies_cppr=0")
+            if warehouse_id is not None:
+                updated = con.execute(
+                    """
+                    UPDATE acid_warehouses SET supplies_cppr=1
+                    WHERE id=? AND status='active'
+                    """,
+                    (warehouse_id,),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("Выбранный ССК не найден или отключён")
+
+    def upsert_warehouse_control(
+        self,
+        date: str,
+        warehouse_id: int,
+        q_total_counter_m3: float | None,
+        cppr_consumption_t: float | None,
+    ) -> None:
+        """Сохраняет суточный Qобщ и независимый фиксированный расход ЦППР."""
+        if q_total_counter_m3 is not None and q_total_counter_m3 < 0:
+            raise ValueError("Показание Qобщ не может быть отрицательным")
+        if cppr_consumption_t is not None and cppr_consumption_t < 0:
+            raise ValueError("Расход ЦППР не может быть отрицательным")
+        with self.db.connect() as con:
+            warehouse = con.execute(
+                """
+                SELECT supplies_cppr FROM acid_warehouses
+                WHERE id=? AND status='active'
+                """,
+                (warehouse_id,),
+            ).fetchone()
+            if not warehouse:
+                raise ValueError("ССК не найден или отключён")
+            if not warehouse["supplies_cppr"]:
+                cppr_consumption_t = None
+            previous = con.execute(
+                """
+                SELECT q_total_counter_m3
+                FROM acid_warehouse_daily_control
+                WHERE warehouse_id=? AND date<?
+                  AND q_total_counter_m3 IS NOT NULL
+                ORDER BY date DESC LIMIT 1
+                """,
+                (warehouse_id, date),
+            ).fetchone()
+            if (
+                q_total_counter_m3 is not None
+                and previous
+                and q_total_counter_m3 < float(previous["q_total_counter_m3"])
+            ):
+                raise ValueError("Текущий Qобщ меньше предыдущего показания")
+            con.execute(
+                """
+                INSERT INTO acid_warehouse_daily_control(
+                    date, warehouse_id, q_total_counter_m3, cppr_consumption_t,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(date, warehouse_id) DO UPDATE SET
+                    q_total_counter_m3=excluded.q_total_counter_m3,
+                    cppr_consumption_t=excluded.cppr_consumption_t,
+                    updated_at=CURRENT_TIMESTAMP
+                """,
+                (
+                    date,
+                    warehouse_id,
+                    q_total_counter_m3,
+                    cppr_consumption_t,
+                ),
+            )
+            self._invalidate_day(con, date)
+
+    def warehouse_control_sheet(self, date: str) -> list[dict]:
+        """Данные контроля Qобщ и фиксированного расхода ЦППР по всем ССК."""
+        densities = self.warehouse_effective_densities(date)
+        balances = self.calculate_warehouse_consumptions(date)
+        with self.db.connect() as con:
+            rows = list(con.execute(
+                """
+                SELECT aw.id AS warehouse_id, aw.name AS warehouse_name,
+                       aw.supplies_cppr,
+                       current.q_total_counter_m3,
+                       current.cppr_consumption_t,
+                       (
+                           SELECT previous.q_total_counter_m3
+                           FROM acid_warehouse_daily_control previous
+                           WHERE previous.warehouse_id=aw.id
+                             AND previous.date<?
+                             AND previous.q_total_counter_m3 IS NOT NULL
+                           ORDER BY previous.date DESC LIMIT 1
+                       ) AS previous_q_total_counter_m3
+                FROM acid_warehouses aw
+                LEFT JOIN acid_warehouse_daily_control current
+                  ON current.warehouse_id=aw.id AND current.date=?
+                WHERE aw.status='active'
+                ORDER BY aw.name
+                """,
+                (date, date),
+            ))
+        result = []
+        for row in rows:
+            warehouse_id = row["warehouse_id"]
+            density = float(densities.get(warehouse_id, 1820.0))
+            previous = row["previous_q_total_counter_m3"]
+            current = row["q_total_counter_m3"]
+            q_volume = (
+                float(current) - float(previous)
+                if current is not None and previous is not None
+                else None
+            )
+            q_tons = q_volume * density / 1000.0 if q_volume is not None else None
+            warehouse_total = balances.get(warehouse_id)
+            cppr = (
+                float(row["cppr_consumption_t"])
+                if row["cppr_consumption_t"] is not None
+                else (0.0 if not row["supplies_cppr"] else None)
+            )
+            polygon = (
+                float(warehouse_total) - float(cppr)
+                if warehouse_total is not None and cppr is not None
+                else None
+            )
+            result.append(
+                {
+                    "warehouse_id": warehouse_id,
+                    "warehouse_name": row["warehouse_name"],
+                    "supplies_cppr": bool(row["supplies_cppr"]),
+                    "previous_q_total_counter_m3": previous,
+                    "q_total_counter_m3": current,
+                    "q_total_volume_m3": q_volume,
+                    "density_kg_m3": density,
+                    "q_total_consumption_t": q_tons,
+                    "cppr_consumption_t": cppr,
+                    "warehouse_consumption_t": warehouse_total,
+                    "polygon_consumption_t": polygon,
+                    "q_total_delta_t": (
+                        q_tons - polygon
+                        if q_tons is not None and polygon is not None
+                        else None
+                    ),
+                }
+            )
+        return result
+
+    def cppr_consumptions(self, date: str) -> dict[int, float | None]:
+        return {
+            row["warehouse_id"]: row["cppr_consumption_t"]
+            for row in self.warehouse_control_sheet(date)
+        }
+
+    def validate_cppr_consumption(self, date: str) -> list[dict]:
+        errors = []
+        for row in self.warehouse_control_sheet(date):
+            if row["supplies_cppr"] and row["cppr_consumption_t"] is None:
+                errors.append(
+                    {
+                        "warehouse_id": row["warehouse_id"],
+                        "type": "missing_cppr_consumption",
+                        "message": (
+                            f"Не указан фиксированный расход в ЦППР: "
+                            f"{row['warehouse_name']}"
+                        ),
+                    }
+                )
+        return errors
 
     def warehouse_density_sheet(
         self, date: str, warehouse_id: int | None = None
@@ -665,21 +839,49 @@ class AcidService:
             for key, value in self.calculate_warehouse_consumptions(date).items()
         }
         warehouse = round(sum(warehouse_totals.values()), 3)
+        cppr_by_warehouse = self.cppr_consumptions(date)
+        cppr_total = round(
+            sum(float(value or 0.0) for value in cppr_by_warehouse.values()), 3
+        )
+        polygon_totals = {
+            warehouse_id: round(
+                warehouse_consumption
+                - float(cppr_by_warehouse.get(warehouse_id) or 0.0),
+                3,
+            )
+            for warehouse_id, warehouse_consumption in warehouse_totals.items()
+        }
+        polygon_total = round(sum(polygon_totals.values()), 3)
         preliminary_rows = self.get_preliminary_acid_by_block(date)
         total_preliminary = sum(row["preliminary_t"] for row in preliminary_rows)
         if any(value < 0 for value in warehouse_totals.values()):
             return {
                 "date": date,
                 "warehouse_consumption_t": round(warehouse, 3),
+                "cppr_consumption_t": cppr_total,
+                "polygon_consumption_t": polygon_total,
                 "total_preliminary_t": round(total_preliminary, 3),
                 "allocation_method": "acid-meter-correction",
                 "blocks": [],
                 "status": "invalid_warehouse_balance",
             }
+        if any(value < 0 for value in polygon_totals.values()):
+            return {
+                "date": date,
+                "warehouse_consumption_t": round(warehouse, 3),
+                "cppr_consumption_t": cppr_total,
+                "polygon_consumption_t": polygon_total,
+                "total_preliminary_t": round(total_preliminary, 3),
+                "allocation_method": "acid-meter-correction",
+                "blocks": [],
+                "status": "invalid_cppr_consumption",
+            }
         if not preliminary_rows:
             return {
                 "date": date,
                 "warehouse_consumption_t": round(warehouse, 3),
+                "cppr_consumption_t": cppr_total,
+                "polygon_consumption_t": polygon_total,
                 "total_preliminary_t": round(total_preliminary, 3),
                 "allocation_method": "acid-meter-correction",
                 "blocks": [],
@@ -691,7 +893,7 @@ class AcidService:
 
         blocks = []
         used_fallback = False
-        for warehouse_id, warehouse_consumption in warehouse_totals.items():
+        for warehouse_id, warehouse_consumption in polygon_totals.items():
             group = grouped.get(warehouse_id, [])
             preliminary_total = sum(row["preliminary_t"] for row in group)
             fallback_weights: dict[int, float] = {}
@@ -759,6 +961,8 @@ class AcidService:
         return {
             "date": date,
             "warehouse_consumption_t": round(warehouse, 3),
+            "cppr_consumption_t": cppr_total,
+            "polygon_consumption_t": polygon_total,
             "total_preliminary_t": round(total_preliminary, 3),
             "allocation_method": "acid-meter-correction",
             "blocks": blocks,
@@ -792,22 +996,27 @@ class AcidService:
                 )
             allocated = round(sum(block["acid_tons"] for block in allocation["blocks"]), 3)
             warehouse = allocation["warehouse_consumption_t"]
-            delta = round(warehouse - allocated, 3)
+            cppr = allocation.get("cppr_consumption_t", 0.0)
+            polygon = allocation.get("polygon_consumption_t", warehouse - cppr)
+            delta = round(warehouse - cppr - allocated, 3)
             con.execute(
                 """
                 INSERT INTO acid_day_status(
-                    date, warehouse_consumption_t, allocated_t, delta_t,
+                    date, warehouse_consumption_t, cppr_consumption_t,
+                    polygon_consumption_t, allocated_t, delta_t,
                     status, calculated_at, reconciled_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'reconciled', CURRENT_TIMESTAMP,
+                ) VALUES (?, ?, ?, ?, ?, ?, 'reconciled', CURRENT_TIMESTAMP,
                           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 ON CONFLICT(date) DO UPDATE SET
                     warehouse_consumption_t=excluded.warehouse_consumption_t,
+                    cppr_consumption_t=excluded.cppr_consumption_t,
+                    polygon_consumption_t=excluded.polygon_consumption_t,
                     allocated_t=excluded.allocated_t, delta_t=excluded.delta_t,
                     status='reconciled', calculated_at=CURRENT_TIMESTAMP,
                     reconciled_at=CURRENT_TIMESTAMP, approved_at=NULL,
                     updated_at=CURRENT_TIMESTAMP
                 """,
-                (date, warehouse, allocated, delta),
+                (date, warehouse, cppr, polygon, allocated, delta),
             )
             con.execute(
                 """
@@ -833,12 +1042,31 @@ class AcidService:
                 "level_errors": level_errors,
                 "status": "incomplete_levels",
             }
+        cppr_errors = self.validate_cppr_consumption(date)
+        if cppr_errors:
+            with self.db.connect() as con:
+                self._invalidate_day(con, date)
+            return {
+                "date": date,
+                "warehouse_consumption_t": self.calculate_warehouse_consumption(date),
+                "cppr_consumption_t": 0.0,
+                "polygon_consumption_t": 0.0,
+                "total_preliminary_t": 0.0,
+                "allocation_method": "acid-meter-correction",
+                "blocks": [],
+                "cppr_errors": cppr_errors,
+                "status": "incomplete_cppr",
+            }
         allocation = self.calculate_vr_share_allocation(date)
         self.store_acid_allocation(date, allocation)
         return allocation
 
     def get_acid_reconciliation_summary(self, date: str) -> Dict[str, Any]:
         warehouse = self.calculate_warehouse_consumption(date)
+        cppr = sum(
+            float(value or 0.0) for value in self.cppr_consumptions(date).values()
+        )
+        polygon = warehouse - cppr
         with self.db.connect() as con:
             row = con.execute(
                 "SELECT COALESCE(SUM(acid_tons),0) AS distributed_t "
@@ -849,11 +1077,13 @@ class AcidService:
                 "SELECT status FROM acid_day_status WHERE date=?", (date,)
             ).fetchone()
         distributed = float(row["distributed_t"] or 0.0)
-        delta = warehouse - distributed
-        kpi = abs(delta) / warehouse * 100 if warehouse > 0 else 0.0
+        delta = polygon - distributed
+        kpi = abs(delta) / polygon * 100 if polygon > 0 else 0.0
         return {
             "date": date,
             "warehouse_consumption_t": round(warehouse, 3),
+            "cppr_consumption_t": round(cppr, 3),
+            "polygon_consumption_t": round(polygon, 3),
             "distributed_t": round(distributed, 3),
             "delta_t": round(delta, 3),
             "kpi_delta_pct": round(kpi, 2),

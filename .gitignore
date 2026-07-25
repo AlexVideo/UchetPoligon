@@ -14,5 +14,9 @@ data/uchet.db
 Draft Spec.txt
 Plan.txt
 reports/*.xlsx
+Журнал_РВР_*.xlsx
+build/
+dist/
+.pyinstaller-cache/
 
 bootstrap.ps1
