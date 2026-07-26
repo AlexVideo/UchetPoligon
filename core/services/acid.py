@@ -190,6 +190,156 @@ class AcidService:
             for row in self.warehouse_control_sheet(date)
         }
 
+    def cppr_history(self, date_from: str, date_to: str) -> list[dict]:
+        """История фактически введённого фиксированного расхода ЦППР."""
+        if date_from > date_to:
+            raise ValueError("Начальная дата не может быть позже конечной")
+        with self.db.connect() as con:
+            return list(con.execute(
+                """
+                SELECT control.date,
+                       control.warehouse_id,
+                       warehouse.name AS warehouse_name,
+                       control.cppr_consumption_t
+                FROM acid_warehouse_daily_control control
+                JOIN acid_warehouses warehouse
+                  ON warehouse.id=control.warehouse_id
+                WHERE control.date BETWEEN ? AND ?
+                  AND control.cppr_consumption_t IS NOT NULL
+                ORDER BY control.date DESC, warehouse.name
+                """,
+                (date_from, date_to),
+            ))
+
+    def cppr_history_bounds(self) -> tuple[str | None, str | None]:
+        with self.db.connect() as con:
+            row = con.execute(
+                """
+                SELECT MIN(date) AS date_from, MAX(date) AS date_to
+                FROM acid_warehouse_daily_control
+                WHERE cppr_consumption_t IS NOT NULL
+                """
+            ).fetchone()
+        return row["date_from"], row["date_to"]
+
+    def acid_history_bounds(self) -> tuple[str | None, str | None]:
+        with self.db.connect() as con:
+            row = con.execute(
+                """
+                SELECT MIN(date) AS date_from, MAX(date) AS date_to
+                FROM acid_levels
+                """
+            ).fetchone()
+        return row["date_from"], row["date_to"]
+
+    def warehouse_stock_history(
+        self, date_from: str, date_to: str
+    ) -> list[dict]:
+        """Суточные приход, расход и остатки отдельно по каждому ССК."""
+        if date_from > date_to:
+            raise ValueError("Начальная дата не может быть позже конечной")
+        with self.db.connect() as con:
+            rows = list(con.execute(
+                """
+                WITH level_totals AS (
+                    SELECT levels.date,
+                           tanks.warehouse_id,
+                           SUM(COALESCE(levels.level_begin_t, 0)) AS previous_balance_t,
+                           SUM(COALESCE(levels.level_end_t, 0)) AS current_balance_t
+                    FROM acid_levels levels
+                    JOIN acid_tanks tanks ON tanks.id=levels.tank_id
+                    WHERE levels.date BETWEEN ? AND ?
+                    GROUP BY levels.date, tanks.warehouse_id
+                ),
+                receipts AS (
+                    SELECT date, warehouse_id, SUM(mass_t) AS receipt_t
+                    FROM acid_truck_deliveries
+                    WHERE date BETWEEN ? AND ?
+                    GROUP BY date, warehouse_id
+                )
+                SELECT totals.date,
+                       totals.warehouse_id,
+                       warehouses.name AS warehouse_name,
+                       totals.previous_balance_t,
+                       COALESCE(receipts.receipt_t, 0) AS receipt_t,
+                       totals.previous_balance_t
+                           + COALESCE(receipts.receipt_t, 0)
+                           - totals.current_balance_t AS consumption_t,
+                       totals.current_balance_t
+                FROM level_totals totals
+                JOIN acid_warehouses warehouses
+                  ON warehouses.id=totals.warehouse_id
+                LEFT JOIN receipts
+                  ON receipts.date=totals.date
+                 AND receipts.warehouse_id=totals.warehouse_id
+                ORDER BY totals.date DESC, warehouses.name
+                """,
+                (date_from, date_to, date_from, date_to),
+            ))
+        return [
+            {
+                **row,
+                "previous_balance_t": round(float(row["previous_balance_t"]), 3),
+                "receipt_t": round(float(row["receipt_t"]), 3),
+                "consumption_t": round(float(row["consumption_t"]), 3),
+                "current_balance_t": round(float(row["current_balance_t"]), 3),
+            }
+            for row in rows
+        ]
+
+    def acid_consumers_history(
+        self, date_from: str, date_to: str
+    ) -> list[dict]:
+        """Суточный расход кислоты по блокам и отдельно по ЦППР."""
+        if date_from > date_to:
+            raise ValueError("Начальная дата не может быть позже конечной")
+        with self.db.connect() as con:
+            return list(con.execute(
+                """
+                SELECT distribution.date,
+                       blocks.acid_warehouse_id AS warehouse_id,
+                       warehouses.name AS warehouse_name,
+                       blocks.id AS consumer_id,
+                       blocks.block_no AS consumer_name,
+                       'Блок' AS consumer_type,
+                       distribution.acid_tons AS consumption_t
+                FROM acid_distribution distribution
+                JOIN blocks ON blocks.id=distribution.block_id
+                LEFT JOIN acid_warehouses warehouses
+                  ON warehouses.id=blocks.acid_warehouse_id
+                WHERE distribution.date BETWEEN ? AND ?
+
+                UNION ALL
+
+                SELECT control.date,
+                       control.warehouse_id,
+                       warehouses.name AS warehouse_name,
+                       NULL AS consumer_id,
+                       'ЦППР' AS consumer_name,
+                       'ЦППР' AS consumer_type,
+                       control.cppr_consumption_t AS consumption_t
+                FROM acid_warehouse_daily_control control
+                JOIN acid_warehouses warehouses
+                  ON warehouses.id=control.warehouse_id
+                WHERE control.date BETWEEN ? AND ?
+                  AND control.cppr_consumption_t IS NOT NULL
+
+                ORDER BY date DESC, warehouse_name, consumer_type, consumer_name
+                """,
+                (date_from, date_to, date_from, date_to),
+            ))
+
+    def acid_report_blocks(self) -> list[dict]:
+        with self.db.connect() as con:
+            return list(con.execute(
+                """
+                SELECT id, block_no, acid_warehouse_id
+                FROM blocks
+                WHERE COALESCE(status, 'active')='active'
+                ORDER BY COALESCE(dashboard_order, 2147483647), block_no
+                """
+            ))
+
     def validate_cppr_consumption(self, date: str) -> list[dict]:
         errors = []
         for row in self.warehouse_control_sheet(date):
