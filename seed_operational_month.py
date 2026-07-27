@@ -522,7 +522,7 @@ def insert_month(
                 con.execute(
                     """
                     INSERT INTO metal_analyses(
-                        date, block_id, well_id, metal_gpl, sample_no, lab_name, note
+                        date, block_id, well_id, metal_mg_l, sample_no, lab_name, note
                     ) VALUES (?, ?, NULL, ?, ?, 'Лаборатория полигона', ?)
                     """,
                     (
@@ -863,7 +863,7 @@ def verify(con: sqlite3.Connection, today: date) -> list[str]:
 
     mean_metal = scalar(
         """
-        SELECT AVG(metal_gpl) FROM metal_analyses m
+        SELECT AVG(metal_mg_l) FROM metal_analyses m
         WHERE m.date=(SELECT MAX(m2.date) FROM metal_analyses m2 WHERE m2.block_id=m.block_id)
         """
     )

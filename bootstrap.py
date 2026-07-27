@@ -236,7 +236,7 @@ CREATE TABLE IF NOT EXISTS analyses (
   date       TEXT NOT NULL,
   block_id   INTEGER NOT NULL REFERENCES blocks(id) ON UPDATE CASCADE ON DELETE RESTRICT,
   well_id    INTEGER REFERENCES wells(id) ON UPDATE CASCADE ON DELETE SET NULL,
-  metal_gpl  REAL,
+  metal_mg_l  REAL,
   sample_no  TEXT,
   lab_name   TEXT
 );
@@ -402,11 +402,11 @@ CREATE TABLE IF NOT EXISTS metal_analyses (
   date       TEXT NOT NULL,
   block_id   INTEGER NOT NULL REFERENCES blocks(id) ON UPDATE CASCADE ON DELETE RESTRICT,
   well_id    INTEGER REFERENCES wells(id) ON UPDATE CASCADE ON DELETE SET NULL,
-  metal_gpl  REAL NOT NULL,
+  metal_mg_l  REAL NOT NULL,
   sample_no  TEXT,
   lab_name   TEXT,
   note       TEXT,
-  CHECK (metal_gpl >= 0)
+  CHECK (metal_mg_l >= 0)
 );
 
 CREATE VIEW IF NOT EXISTS v_block_acidity_asof AS
@@ -442,14 +442,14 @@ SELECT
   d.date,
   b.id AS block_id,
   (
-    SELECT ma.metal_gpl
+    SELECT ma.metal_mg_l
     FROM metal_analyses ma
     WHERE ma.block_id = b.id
       AND ma.well_id IS NULL
       AND ma.date <= d.date
     ORDER BY ma.date DESC, ma.id DESC
     LIMIT 1
-  ) AS metal_gpl_asof
+  ) AS metal_mg_l_asof
 FROM blocks b
 JOIN (
   SELECT date FROM daily_readings
@@ -465,13 +465,13 @@ SELECT
   w.id AS well_id,
   w.block_id,
   (
-    SELECT ma.metal_gpl
+    SELECT ma.metal_mg_l
     FROM metal_analyses ma
     WHERE ma.well_id = w.id
       AND ma.date <= d.date
     ORDER BY ma.date DESC, ma.id DESC
     LIMIT 1
-  ) AS metal_gpl_asof
+  ) AS metal_mg_l_asof
 FROM wells w
 JOIN (
   SELECT date FROM daily_readings

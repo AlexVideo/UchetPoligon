@@ -346,6 +346,7 @@ class MainWindow(QMainWindow):
         self.analyses_tab = self.create_analyses_tab()
         self.map_tab = self.create_map_tab()
         self.balance_tab = self.create_balance_tab()
+        self.diagnostics_tab = self.create_diagnostics_tab()
         self.block_overview_tab = self.create_block_overview_tab()
         self.wells_tab = self.create_wells_tab()
         self.reports_tab = self.create_reports_tab()
@@ -375,6 +376,7 @@ class MainWindow(QMainWindow):
         self.structure_settings_tab.data_changed.connect(self.analyses_tab.reload_structure)
         self.structure_settings_tab.data_changed.connect(self.map_tab.refresh)
         self.structure_settings_tab.data_changed.connect(self.balance_tab.reload)
+        self.structure_settings_tab.data_changed.connect(self.diagnostics_tab.reload)
         self.structure_settings_tab.data_changed.connect(self.block_overview_tab.reload_structure)
         self.structure_settings_tab.data_changed.connect(self.regulations_tab.reload_structure)
         self.regulations_tab.data_changed.connect(self.dashboard_tab.refresh_data)
@@ -399,6 +401,8 @@ class MainWindow(QMainWindow):
             self.block_overview_tab.refresh()
         if hasattr(self, "balance_tab") and self.tab_widget.widget(index) is self.balance_tab:
             self.balance_tab.reload()
+        if hasattr(self, "diagnostics_tab") and self.tab_widget.widget(index) is self.diagnostics_tab:
+            self.diagnostics_tab.reload()
 
     def _sync_primary_navigation(self, index: int) -> None:
         if 0 <= index < 4:
@@ -409,24 +413,43 @@ class MainWindow(QMainWindow):
 
     def show_navigation_menu(self, position):
         menu = QMenu(self)
-        for index, title in enumerate((
-            "Суточная сводка",
-            "Ввод/просмотр по блоку",
-            "Склад серной кислоты",
-            "Ремонтно-восстановительные работы",
-            "Анализы раствора ПР",
-            "Карта блоков и скважин",
-            "Баланс добычного полигона",
-            "Обзор блоков за всё время",
-            "Подключения скважин к коллекторам",
-            "Отчёты и экспорт",
-            "Справочники: ССК, ёмкости, ВЛ и участки",
-            "Регламенты",
-        )):
-            action = menu.addAction(title)
-            action.triggered.connect(
-                lambda _checked=False, target=index: self.navigate_to(target)
-            )
+        groups = (
+            (
+                "ОПЕРАТИВНАЯ РАБОТА",
+                (
+                    (0, "Суточная сводка"),
+                    (1, "Ввод/просмотр по блоку"),
+                    (2, "Склад серной кислоты"),
+                    (3, "Ремонтно-восстановительные работы"),
+                    (4, "Анализы раствора ПР"),
+                ),
+            ),
+            (
+                "АНАЛИЗ И РАСЧЁТЫ",
+                (
+                    (5, "Карта блоков и скважин"),
+                    (6, "Баланс добычного полигона"),
+                    (7, "Диагностика и рекомендации РВР"),
+                    (8, "Обзор блоков за всё время"),
+                ),
+            ),
+            (
+                "ОТЧЁТЫ И СПРАВОЧНИКИ",
+                (
+                    (9, "Подключения скважин к коллекторам"),
+                    (10, "Отчёты и экспорт"),
+                    (11, "Справочники: ССК, ёмкости, ВЛ и участки"),
+                    (12, "Регламенты"),
+                ),
+            ),
+        )
+        for group_title, entries in groups:
+            menu.addSection(group_title)
+            for index, title in entries:
+                action = menu.addAction(title)
+                action.triggered.connect(
+                    lambda _checked=False, target=index: self.navigate_to(target)
+                )
         menu.addSeparator()
         interface_action = menu.addAction("Настройки интерфейса…")
         interface_action.triggered.connect(self.open_interface_settings)
@@ -499,6 +522,13 @@ class MainWindow(QMainWindow):
         from .tabs.balance_tab import BalanceTab
         tab = BalanceTab(self.db)
         self.tab_widget.addTab(tab, "Баланс полигона")
+        return tab
+
+    def create_diagnostics_tab(self):
+        """Диагностика обеспеченности ПР и расчёт приоритета РВР."""
+        from .tabs.diagnostics_tab import DiagnosticsTab
+        tab = DiagnosticsTab(self.db)
+        self.tab_widget.addTab(tab, "Диагностика РВР")
         return tab
 
     def create_block_overview_tab(self):

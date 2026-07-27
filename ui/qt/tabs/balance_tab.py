@@ -82,7 +82,7 @@ class BalanceTab(QWidget):
         self.coefficient.setRange(0.1, 10.0)
         self.coefficient.setDecimals(2)
         self.coefficient.setSingleStep(0.01)
-        self.coefficient.setValue(1.03)
+        self.coefficient.setValue(1.00)
         form2.addRow("Закачка / откачка", self.coefficient)
         controls_layout.addLayout(form2)
 

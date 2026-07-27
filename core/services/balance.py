@@ -109,6 +109,21 @@ def _apply_acceptable_tolerance(result: BalanceScenarioResult) -> None:
         )
 
 
+def _append_volume_risk(result: BalanceScenarioResult) -> None:
+    """Показать физический небаланс закачки и откачки, даже при 100 % покрытия."""
+    difference = round(result.total_injection_m3h - result.total_pump_m3h, 1)
+    if difference > ACCEPTABLE_WELL_DEVIATION_M3H:
+        result.warnings.append(
+            f"Закачка выше откачки на {difference:.1f} м³/ч: возможен выход "
+            "раствора за контур и вынос металла"
+        )
+    elif difference < -ACCEPTABLE_WELL_DEVIATION_M3H:
+        result.warnings.append(
+            f"Откачка выше закачки на {abs(difference):.1f} м³/ч: возможен "
+            "подток воды из-за контура и разубоживание раствора"
+        )
+
+
 def _weighted_split(total: int, weighted_ids: list[tuple[int, float]]) -> dict[int, int]:
     if total <= 0 or not weighted_ids:
         return {item_id: 0 for item_id, _weight in weighted_ids}
@@ -404,6 +419,60 @@ def _proportional_forward_allocation(
     return allocation
 
 
+def allocate_weighted_limited(
+    injector_caps: dict[int, int],
+    pump_demands: dict[int, int],
+    links: list[BalanceLink],
+) -> tuple[int, dict[tuple[int, int], int]]:
+    """Распределить фактическую закачку по весам, не превышая потребности ПР."""
+    by_pump: dict[int, list[BalanceLink]] = {}
+    for link in links:
+        by_pump.setdefault(link.pump_id, []).append(link)
+    allocation: dict[tuple[int, int], int] = {}
+    remaining_demand = dict(pump_demands)
+    remaining_cap = dict(injector_caps)
+    while any(value > 0 for value in remaining_demand.values()):
+        active_pumps = [
+            pump_id for pump_id, amount in remaining_demand.items() if amount > 0
+        ]
+        active_pumps.sort(
+            key=lambda pump_id: (
+                sum(
+                    1
+                    for link in by_pump.get(pump_id, [])
+                    if remaining_cap.get(link.injector_id, 0) > 0
+                ),
+                pump_id,
+            )
+        )
+        progress = False
+        for pump_id in active_pumps:
+            candidates = [
+                link
+                for link in by_pump.get(pump_id, [])
+                if remaining_cap.get(link.injector_id, 0) > 0
+            ]
+            if not candidates:
+                continue
+            selected = max(
+                candidates,
+                key=lambda link: (
+                    link.weight
+                    / (allocation.get((link.injector_id, pump_id), 0) + 1),
+                    link.weight,
+                    -link.injector_id,
+                ),
+            )
+            key = (selected.injector_id, pump_id)
+            allocation[key] = allocation.get(key, 0) + 1
+            remaining_demand[pump_id] -= 1
+            remaining_cap[selected.injector_id] -= 1
+            progress = True
+        if not progress:
+            break
+    return sum(allocation.values()), allocation
+
+
 class BalanceCalculator:
     def __init__(
         self,
@@ -571,6 +640,7 @@ class BalanceCalculator:
         result.total_required_injection_m3h = _value(total_demand)
         result.total_injection_m3h = _value(sum(injector_values.values()))
         result.deficit_m3h = _value(deficit)
+        _append_volume_risk(result)
         _apply_acceptable_tolerance(result)
         return result
 
@@ -744,6 +814,7 @@ class BalanceCalculator:
             sum(injector_units.values()) - moved
         )
         result.deficit_m3h = _value(topology_mismatch)
+        _append_volume_risk(result)
         _apply_acceptable_tolerance(result)
         return result
 

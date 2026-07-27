@@ -329,14 +329,14 @@ class Database:
         with self.connect() as con:
             self._exec(con, sql, (date, block_id, metric_name, value, sample_no, lab_name, note))
 
-    def insert_metal_analysis(self, date: str, block_id: int, metal_gpl: float,
+    def insert_metal_analysis(self, date: str, block_id: int, metal_mg_l: float,
                               well_id: int | None = None, sample_no=None, lab_name=None, note=None) -> None:
         sql = """
-        INSERT INTO metal_analyses(date, block_id, well_id, metal_gpl, sample_no, lab_name, note)
+        INSERT INTO metal_analyses(date, block_id, well_id, metal_mg_l, sample_no, lab_name, note)
         VALUES(?,?,?,?,?,?,?)
         """
         with self.connect() as con:
-            self._exec(con, sql, (date, block_id, well_id, metal_gpl, sample_no, lab_name, note))
+            self._exec(con, sql, (date, block_id, well_id, metal_mg_l, sample_no, lab_name, note))
 
     def block_acidity_asof(self, date: str, block_id: int, metric_name: str) -> float | None:
         """
@@ -364,20 +364,20 @@ class Database:
         если её нет — берём последнюю среди любых скважин блока.
         """
         sql_block = """
-        SELECT metal_gpl
+        SELECT metal_mg_l
         FROM metal_analyses
         WHERE block_id = ?
         AND well_id IS NULL
-        AND metal_gpl IS NOT NULL
+        AND metal_mg_l IS NOT NULL
         AND substr(date,1,10) <= ?
         ORDER BY substr(date,1,10) DESC, id DESC
         LIMIT 1
         """
         sql_any = """
-        SELECT metal_gpl
+        SELECT metal_mg_l
         FROM metal_analyses
         WHERE block_id = ?
-        AND metal_gpl IS NOT NULL
+        AND metal_mg_l IS NOT NULL
         AND substr(date,1,10) <= ?
         ORDER BY substr(date,1,10) DESC, id DESC
         LIMIT 1
@@ -385,9 +385,9 @@ class Database:
         with self.connect() as con:
             r = con.execute(sql_block, (block_id, date)).fetchone()
             if r:
-                return r["metal_gpl"]
+                return r["metal_mg_l"]
             r = con.execute(sql_any, (block_id, date)).fetchone()
-            return r["metal_gpl"] if r else None
+            return r["metal_mg_l"] if r else None
 
 
     def well_metal_asof(self, date: str, well_id: int) -> float | None:
@@ -395,17 +395,17 @@ class Database:
         «As of» металл по скважине: последняя запись ≤ date.
         """
         sql = """
-        SELECT metal_gpl
+        SELECT metal_mg_l
         FROM metal_analyses
         WHERE well_id = ?
-        AND metal_gpl IS NOT NULL
+        AND metal_mg_l IS NOT NULL
         AND substr(date,1,10) <= ?
         ORDER BY substr(date,1,10) DESC, id DESC
         LIMIT 1
         """
         with self.connect() as con:
             row = con.execute(sql, (well_id, date)).fetchone()
-            return row["metal_gpl"] if row else None
+            return row["metal_mg_l"] if row else None
 
 
     # ----------------------------------------------------------------

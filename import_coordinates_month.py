@@ -333,7 +333,7 @@ def insert_history(con, blocks, tanks_by_warehouse, start_day, rng):
             warehouse_blocks[block["warehouse"]].append((block["id"], block_acid))
             if day_index % 7 == 0:
                 con.execute(
-                    """INSERT INTO metal_analyses(date,block_id,metal_gpl,ph,sample_no,lab_name,note)
+                    """INSERT INTO metal_analyses(date,block_id,metal_mg_l,ph,sample_no,lab_name,note)
                        VALUES (?,?,?,?,?,'Лаборатория','Общий ПР по блоку')""",
                     (day_text, block["id"], round(block["metal"] + rng.uniform(-4,4), 3),
                      round(rng.uniform(1.6,2.2),2), f"PR-B-{day:%m%d}-{block['id']}"),
@@ -341,7 +341,7 @@ def insert_history(con, blocks, tanks_by_warehouse, start_day, rng):
             if day_index % 14 == 0:
                 for well in (w for w in block["wells"] if w["type"] == "PR"):
                     con.execute(
-                        """INSERT INTO metal_analyses(date,block_id,well_id,metal_gpl,ph,sample_no,lab_name,note)
+                        """INSERT INTO metal_analyses(date,block_id,well_id,metal_mg_l,ph,sample_no,lab_name,note)
                            VALUES (?,?,?,?,?,?,'Лаборатория','Анализ скважины ПР')""",
                         (day_text, block["id"], well["id"],
                          round(block["metal"] + rng.uniform(-10,10),3), round(rng.uniform(1.6,2.2),2),

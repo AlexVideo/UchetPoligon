@@ -150,9 +150,9 @@ class DashboardService:
             analyses = {
                 block["id"]: con.execute(
                     """
-                    SELECT metal_gpl, date FROM metal_analyses
+                    SELECT metal_mg_l, date FROM metal_analyses
                     WHERE block_id=? AND well_id IS NULL AND date<=?
-                      AND metal_gpl IS NOT NULL
+                      AND metal_mg_l IS NOT NULL
                     ORDER BY date DESC, id DESC LIMIT 1
                     """,
                     (block["id"], day),
@@ -165,10 +165,10 @@ class DashboardService:
                     continue
                 effective_well_analyses[reading["well_id"]] = con.execute(
                     """
-                    SELECT metal_gpl,date,well_id FROM metal_analyses
+                    SELECT metal_mg_l,date,well_id FROM metal_analyses
                     WHERE block_id=? AND (well_id IS NULL OR well_id=?)
                       AND substr(date,1,10)<=?
-                      AND metal_gpl IS NOT NULL
+                      AND metal_mg_l IS NOT NULL
                     ORDER BY substr(date,1,10) DESC,
                              CASE WHEN well_id=? THEN 1 ELSE 0 END DESC,
                              id DESC LIMIT 1
@@ -287,8 +287,8 @@ class DashboardService:
                 if rate is not None:
                     has_hourly_flow = True
                 analysis = effective_well_analyses.get(pr_row["well_id"])
-                if analysis and analysis["metal_gpl"] is not None:
-                    value = float(analysis["metal_gpl"])
+                if analysis and analysis["metal_mg_l"] is not None:
+                    value = float(analysis["metal_mg_l"])
                     used_analysis_dates.append(str(analysis["date"])[:10])
                     if volume > 0:
                         daily_production_parts.append(volume * value / 1000.0)
@@ -319,8 +319,8 @@ class DashboardService:
                 metal = hourly_production * 1000.0 / hourly_debit
             else:
                 metal = (
-                    float(common_metal_row["metal_gpl"])
-                    if common_metal_row and common_metal_row["metal_gpl"] is not None
+                    float(common_metal_row["metal_mg_l"])
+                    if common_metal_row and common_metal_row["metal_mg_l"] is not None
                     else None
                 )
             metal_analysis_date = (
@@ -373,7 +373,7 @@ class DashboardService:
                     "hourly_debit": hourly_debit,
                     "pr_regulation_m3h": well_regulations[block["id"]]["PR"],
                     "daily_debit": pr_volume if has_data else None,
-                    "metal_gpl": metal,
+                    "metal_mg_l": metal,
                     "metal_analysis_date": metal_analysis_date,
                     "hourly_production_kg": hourly_production,
                     "daily_production_kg": daily_production,
@@ -514,7 +514,7 @@ class DashboardService:
             "daily_injectivity": vr_volume if has_data else None,
             "hourly_debit": _sum(hourly_debit_values) if hourly_debit_values else None,
             "daily_debit": pr_volume if has_data else None,
-            "metal_gpl": metal,
+            "metal_mg_l": metal,
             "hourly_production_kg": hourly_production,
             "daily_production_kg": daily_production,
             "vr_avg_hours": vr_avg,
