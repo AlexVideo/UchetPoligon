@@ -11,17 +11,17 @@ class MetalAnalysis:
     block_id: int
     well_id: Optional[int] = None  # если анализ по скважине
     
-    # Металлы (г/л)
-    fe: Optional[float] = None      # Железо
-    cu: Optional[float] = None      # Медь
-    ni: Optional[float] = None      # Никель
-    co: Optional[float] = None      # Кобальт
-    zn: Optional[float] = None      # Цинк
-    mn: Optional[float] = None      # Марганец
-    al: Optional[float] = None      # Алюминий
+    # Металлы (мг/л)
+    fe_mg_l: Optional[float] = None
+    cu_mg_l: Optional[float] = None
+    ni_mg_l: Optional[float] = None
+    co_mg_l: Optional[float] = None
+    zn_mg_l: Optional[float] = None
+    mn_mg_l: Optional[float] = None
+    al_mg_l: Optional[float] = None
     
     # Общие показатели
-    total_metals_gpl: Optional[float] = None  # сумма металлов г/л
+    total_metals_mg_l: Optional[float] = None
     ph: Optional[float] = None               # pH раствора
     
     # Статус
@@ -65,13 +65,13 @@ class BlockAnalysis:
     block_id: int
     
     # Металлы (средние по блоку)
-    avg_fe_gpl: Optional[float] = None
-    avg_cu_gpl: Optional[float] = None
-    avg_ni_gpl: Optional[float] = None
-    avg_co_gpl: Optional[float] = None
-    avg_zn_gpl: Optional[float] = None
-    avg_mn_gpl: Optional[float] = None
-    avg_al_gpl: Optional[float] = None
+    avg_fe_mg_l: Optional[float] = None
+    avg_cu_mg_l: Optional[float] = None
+    avg_ni_mg_l: Optional[float] = None
+    avg_co_mg_l: Optional[float] = None
+    avg_zn_mg_l: Optional[float] = None
+    avg_mn_mg_l: Optional[float] = None
+    avg_al_mg_l: Optional[float] = None
     
     # Кислота (средняя по блоку)
     avg_acid_concentration_percent: Optional[float] = None

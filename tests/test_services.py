@@ -175,6 +175,7 @@ class TestAcidService:
         assert controlled["cppr_consumption_t"] == 2.0
         assert controlled["polygon_consumption_t"] == 8.0
         assert round(sum(row["acid_tons"] for row in controlled["blocks"]), 3) == 8.0
+        assert service.store_acid_allocation("2025-07-15", controlled)
         control = {
             row["warehouse_id"]: row
             for row in service.warehouse_control_sheet("2025-07-15")
@@ -182,6 +183,35 @@ class TestAcidService:
         assert control["q_total_volume_m3"] == 5.0
         assert control["q_total_consumption_t"] == 5.0
         assert control["q_total_delta_t"] == -3.0
+        history = service.cppr_history("2025-07-01", "2025-07-31")
+        assert len(history) == 2
+        assert history[0]["warehouse_id"] == warehouse_id
+        assert history[0]["cppr_consumption_t"] == 2.0
+        assert history[1]["cppr_consumption_t"] == 0.0
+        assert service.cppr_history_bounds() == ("2025-07-14", "2025-07-15")
+        assert service.cppr_history("2025-08-01", "2025-08-31") == []
+        stock = service.warehouse_stock_history("2025-07-15", "2025-07-15")
+        stock_row = next(row for row in stock if row["warehouse_id"] == warehouse_id)
+        assert stock_row["previous_balance_t"] == 100.0
+        assert stock_row["receipt_t"] == 0.0
+        assert stock_row["consumption_t"] == 10.0
+        assert stock_row["current_balance_t"] == 90.0
+        consumers = service.acid_consumers_history("2025-07-15", "2025-07-15")
+        warehouse_consumers = [
+            row for row in consumers if row["warehouse_id"] == warehouse_id
+        ]
+        assert round(
+            sum(float(row["consumption_t"]) for row in warehouse_consumers), 3
+        ) == 10.0
+        assert any(row["consumer_type"] == "ЦППР" for row in warehouse_consumers)
+        block_consumers = [
+            row for row in warehouse_consumers if row["consumer_type"] == "Блок"
+        ]
+        assert all(row["consumer_id"] is not None for row in block_consumers)
+        report_block_ids = {row["id"] for row in service.acid_report_blocks()}
+        assert {b1, b2}.issubset(report_block_ids)
+        with pytest.raises(ValueError):
+            service.cppr_history("2025-08-02", "2025-08-01")
         service.set_cppr_supplier(None)
         with db.connect() as con:
             con.execute(

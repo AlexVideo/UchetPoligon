@@ -42,11 +42,11 @@ def test_overview_uses_latest_well_analysis_and_radius_formula(tmp_path):
             (block, vr),
         )
         con.execute(
-            "INSERT INTO metal_analyses(date,block_id,well_id,metal_gpl,ph) VALUES ('2026-01-01',?,?,100,2)",
+            "INSERT INTO metal_analyses(date,block_id,well_id,metal_mg_l,ph) VALUES ('2026-01-01',?,?,100,2)",
             (block, pr),
         )
         con.execute(
-            "INSERT INTO metal_analyses(date,block_id,well_id,metal_gpl,ph) VALUES ('2026-01-02',?,?,200,1.8)",
+            "INSERT INTO metal_analyses(date,block_id,well_id,metal_mg_l,ph) VALUES ('2026-01-02',?,?,200,1.8)",
             (block, pr),
         )
     service = BlockOverviewService(db)

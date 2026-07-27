@@ -42,7 +42,7 @@ def test_dashboard_block_calculations():
     _reading(db, day, block, vr, "VR")
     with db.connect() as con:
         con.execute(
-            "INSERT INTO metal_analyses(date, block_id, metal_gpl) VALUES (?,?,?)",
+            "INSERT INTO metal_analyses(date, block_id, metal_mg_l) VALUES (?,?,?)",
             (day, block, 1500.0),
         )
     rows = DashboardService(db).block_summaries(day)
@@ -66,11 +66,11 @@ def test_dashboard_uses_latest_applicable_block_or_well_analysis():
     _reading(db, day, block, second, "PR")
     with db.connect() as con:
         con.execute(
-            "INSERT INTO metal_analyses(date,block_id,metal_gpl) VALUES (?,?,?)",
+            "INSERT INTO metal_analyses(date,block_id,metal_mg_l) VALUES (?,?,?)",
             ("2026-06-01", block, 200.0),
         )
         con.execute(
-            """INSERT INTO metal_analyses(date,block_id,well_id,metal_gpl)
+            """INSERT INTO metal_analyses(date,block_id,well_id,metal_mg_l)
                VALUES (?,?,?,?)""",
             ("2026-06-05", block, first, 300.0),
         )
@@ -78,19 +78,19 @@ def test_dashboard_uses_latest_applicable_block_or_well_analysis():
         item for item in DashboardService(db).block_summaries(day)
         if item["block_id"] == block
     )
-    assert row["metal_gpl"] == 250.0
+    assert row["metal_mg_l"] == 250.0
     assert row["daily_production_kg"] == 24.0
 
     with db.connect() as con:
         con.execute(
-            "INSERT INTO metal_analyses(date,block_id,metal_gpl) VALUES (?,?,?)",
+            "INSERT INTO metal_analyses(date,block_id,metal_mg_l) VALUES (?,?,?)",
             ("2026-06-08", block, 100.0),
         )
     row = next(
         item for item in DashboardService(db).block_summaries(day)
         if item["block_id"] == block
     )
-    assert row["metal_gpl"] == 100.0
+    assert row["metal_mg_l"] == 100.0
     assert row["daily_production_kg"] == 9.6
 
 

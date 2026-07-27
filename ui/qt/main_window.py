@@ -21,6 +21,7 @@ class CustomTitleBar(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.parent = parent
+        self._drag_offset = None
         self.setFixedHeight(40)
         self.setup_ui()
         
@@ -80,8 +81,11 @@ class CustomTitleBar(QWidget):
         minimize_btn.clicked.connect(self.parent.showMinimized)
         
         # Кнопка развертывания
-        fullscreen_btn = self.create_title_button("assets/icons/fullscreen_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg", "Развернуть")
-        fullscreen_btn.clicked.connect(self.toggle_fullscreen)
+        self.maximize_btn = self.create_title_button(
+            "assets/icons/fullscreen_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg",
+            "Развернуть",
+        )
+        self.maximize_btn.clicked.connect(self.toggle_maximized)
         
         # Кнопка закрытия
         close_btn = self.create_title_button("assets/icons/close_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg", "Закрыть")
@@ -100,7 +104,7 @@ class CustomTitleBar(QWidget):
         
         button_layout.addWidget(self.menu_btn)
         button_layout.addWidget(minimize_btn)
-        button_layout.addWidget(fullscreen_btn)
+        button_layout.addWidget(self.maximize_btn)
         button_layout.addWidget(close_btn)
         
         layout.addLayout(logo_layout)
@@ -149,12 +153,67 @@ class CustomTitleBar(QWidget):
             self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft())
         )
     
-    def toggle_fullscreen(self):
-        """Переключает полноэкранный режим."""
-        if self.parent.isFullScreen():
-            self.parent.showNormal()
-        else:
-            self.parent.showFullScreen()
+    def toggle_maximized(self):
+        """Обычное Windows-переключение «развернуть/восстановить»."""
+        self.parent.toggle_maximized()
+
+    def update_window_state(self) -> None:
+        self.maximize_btn.setToolTip(
+            "Восстановить" if self.parent.isMaximized() else "Развернуть"
+        )
+
+    def _over_interactive_control(self, point) -> bool:
+        child = self.childAt(point)
+        while child is not None and child is not self:
+            if isinstance(child, (QPushButton, QTabBar)):
+                return True
+            child = child.parentWidget()
+        return False
+
+    def mousePressEvent(self, event):
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self._over_interactive_control(event.position().toPoint())
+        ):
+            window_handle = self.parent.windowHandle()
+            if window_handle is not None and window_handle.startSystemMove():
+                event.accept()
+                return
+            if not self.parent.isMaximized():
+                self._drag_offset = (
+                    event.globalPosition().toPoint()
+                    - self.parent.frameGeometry().topLeft()
+                )
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            self._drag_offset is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+            and not self.parent.isMaximized()
+        ):
+            self.parent.move(
+                event.globalPosition().toPoint() - self._drag_offset
+            )
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self._over_interactive_control(event.position().toPoint())
+        ):
+            self.parent.toggle_maximized()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 class MainWindow(QMainWindow):
     """Главное окно приложения."""
@@ -171,7 +230,12 @@ class MainWindow(QMainWindow):
             f"Учёт Полигон {__version__} — оперативная суточная сводка"
         )
         self.setMinimumSize(1200, 800)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowSystemMenuHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+        )
         
         # Устанавливаем тёмную тему
         self.setStyleSheet("""
@@ -281,6 +345,8 @@ class MainWindow(QMainWindow):
         self.rvr_tab = self.create_rvr_tab()
         self.analyses_tab = self.create_analyses_tab()
         self.map_tab = self.create_map_tab()
+        self.balance_tab = self.create_balance_tab()
+        self.diagnostics_tab = self.create_diagnostics_tab()
         self.block_overview_tab = self.create_block_overview_tab()
         self.wells_tab = self.create_wells_tab()
         self.reports_tab = self.create_reports_tab()
@@ -309,6 +375,8 @@ class MainWindow(QMainWindow):
         self.structure_settings_tab.data_changed.connect(self.daily_input_tab.refresh)
         self.structure_settings_tab.data_changed.connect(self.analyses_tab.reload_structure)
         self.structure_settings_tab.data_changed.connect(self.map_tab.refresh)
+        self.structure_settings_tab.data_changed.connect(self.balance_tab.reload)
+        self.structure_settings_tab.data_changed.connect(self.diagnostics_tab.reload)
         self.structure_settings_tab.data_changed.connect(self.block_overview_tab.reload_structure)
         self.structure_settings_tab.data_changed.connect(self.regulations_tab.reload_structure)
         self.regulations_tab.data_changed.connect(self.dashboard_tab.refresh_data)
@@ -331,6 +399,10 @@ class MainWindow(QMainWindow):
             self.rvr_tab.reload_all()
         if hasattr(self, "block_overview_tab") and self.tab_widget.widget(index) is self.block_overview_tab:
             self.block_overview_tab.refresh()
+        if hasattr(self, "balance_tab") and self.tab_widget.widget(index) is self.balance_tab:
+            self.balance_tab.reload()
+        if hasattr(self, "diagnostics_tab") and self.tab_widget.widget(index) is self.diagnostics_tab:
+            self.diagnostics_tab.reload()
 
     def _sync_primary_navigation(self, index: int) -> None:
         if 0 <= index < 4:
@@ -341,23 +413,43 @@ class MainWindow(QMainWindow):
 
     def show_navigation_menu(self, position):
         menu = QMenu(self)
-        for index, title in enumerate((
-            "Суточная сводка",
-            "Ввод/просмотр по блоку",
-            "Склад серной кислоты",
-            "Ремонтно-восстановительные работы",
-            "Анализы раствора ПР",
-            "Карта блоков и скважин",
-            "Обзор блоков за всё время",
-            "Подключения скважин к коллекторам",
-            "Отчёты и экспорт",
-            "Справочники: ССК, ёмкости, ВЛ и участки",
-            "Регламенты",
-        )):
-            action = menu.addAction(title)
-            action.triggered.connect(
-                lambda _checked=False, target=index: self.navigate_to(target)
-            )
+        groups = (
+            (
+                "ОПЕРАТИВНАЯ РАБОТА",
+                (
+                    (0, "Суточная сводка"),
+                    (1, "Ввод/просмотр по блоку"),
+                    (2, "Склад серной кислоты"),
+                    (3, "Ремонтно-восстановительные работы"),
+                    (4, "Анализы раствора ПР"),
+                ),
+            ),
+            (
+                "АНАЛИЗ И РАСЧЁТЫ",
+                (
+                    (5, "Карта блоков и скважин"),
+                    (6, "Баланс добычного полигона"),
+                    (7, "Диагностика и рекомендации РВР"),
+                    (8, "Обзор блоков за всё время"),
+                ),
+            ),
+            (
+                "ОТЧЁТЫ И СПРАВОЧНИКИ",
+                (
+                    (9, "Подключения скважин к коллекторам"),
+                    (10, "Отчёты и экспорт"),
+                    (11, "Справочники: ССК, ёмкости, ВЛ и участки"),
+                    (12, "Регламенты"),
+                ),
+            ),
+        )
+        for group_title, entries in groups:
+            menu.addSection(group_title)
+            for index, title in entries:
+                action = menu.addAction(title)
+                action.triggered.connect(
+                    lambda _checked=False, target=index: self.navigate_to(target)
+                )
         menu.addSeparator()
         interface_action = menu.addAction("Настройки интерфейса…")
         interface_action.triggered.connect(self.open_interface_settings)
@@ -425,6 +517,20 @@ class MainWindow(QMainWindow):
         self.tab_widget.addTab(tab, "Карта")
         return tab
 
+    def create_balance_tab(self):
+        """Девять сценариев баланса откачных и закачных скважин."""
+        from .tabs.balance_tab import BalanceTab
+        tab = BalanceTab(self.db)
+        self.tab_widget.addTab(tab, "Баланс полигона")
+        return tab
+
+    def create_diagnostics_tab(self):
+        """Диагностика обеспеченности ПР и расчёт приоритета РВР."""
+        from .tabs.diagnostics_tab import DiagnosticsTab
+        tab = DiagnosticsTab(self.db)
+        self.tab_widget.addTab(tab, "Диагностика РВР")
+        return tab
+
     def create_block_overview_tab(self):
         """Накопительная сводка по выбранному блоку за весь период."""
         from .tabs.block_overview_tab import BlockOverviewTab
@@ -468,18 +574,6 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print(f"Ошибка загрузки данных: {e}")
     
-    def mousePressEvent(self, event):
-        """Обработка нажатия мыши для перетаскивания окна."""
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.drag_position = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-    
-    def mouseMoveEvent(self, event):
-        """Обработка движения мыши для перетаскивания окна."""
-        if event.buttons() == Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self.drag_position)
-            event.accept()
-    
     def keyPressEvent(self, event):
         """Обработка нажатий клавиш."""
         if event.key() == Qt.Key.Key_Escape:
@@ -490,11 +584,23 @@ class MainWindow(QMainWindow):
             super().keyPressEvent(event)
     
     def toggle_fullscreen(self):
-        """Переключает полноэкранный режим."""
+        """Полноэкранный режим только по F11."""
         if self.isFullScreen():
             self.showNormal()
         else:
             self.showFullScreen()
+
+    def toggle_maximized(self):
+        """Обычное разворачивание с сохранением панели задач Windows."""
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if hasattr(self, "title_bar"):
+            self.title_bar.update_window_state()
 
 def main():
     """Главная функция."""

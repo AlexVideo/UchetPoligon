@@ -63,7 +63,7 @@ class MainDashboard(QWidget):
         ("ПР, м³/ч", "hourly_debit"),
         ("ПР регл., м³/ч", "pr_regulation_m3h"),
         ("ПР, м³/сут", "daily_debit"),
-        ("Металл, мг/л", "metal_gpl"),
+        ("Металл, мг/л", "metal_mg_l"),
         ("Добыча, кг/ч", "hourly_production_kg"),
         ("Добыча, кг/сут", "daily_production_kg"),
         ("ВР, ч (ср.)", "vr_avg_hours"),
@@ -81,7 +81,7 @@ class MainDashboard(QWidget):
         ("ВР, м³/сут", "daily_injectivity"),
         ("ПР, м³/ч", "hourly_debit"),
         ("ПР, м³/сут", "daily_debit"),
-        ("Металл, мг/л", "metal_gpl"),
+        ("Металл, мг/л", "metal_mg_l"),
         ("Добыча, кг/ч", "hourly_production_kg"),
         ("Добыча, кг/сут", "daily_production_kg"),
         ("Время ВР, ч (ср.)", "vr_avg_hours"),
@@ -611,7 +611,7 @@ class MainDashboard(QWidget):
                     else:
                         decimals = 3
                     item = NumericItem(value, decimals)
-                    if key == "metal_gpl" and row.get("metal_analysis_date"):
+                    if key == "metal_mg_l" and row.get("metal_analysis_date"):
                         item.setToolTip(
                             f"Использованы последние анализы на {row['metal_analysis_date']}"
                         )
