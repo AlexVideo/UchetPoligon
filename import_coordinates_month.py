@@ -60,7 +60,8 @@ def read_source(path: Path) -> dict[str, list[dict]]:
     blocks: dict[str, list[dict]] = defaultdict(list)
     duplicates: dict[tuple[str, str], int] = defaultdict(int)
     for row_no, values in enumerate(ws.iter_rows(min_row=2, max_col=4, values_only=True), 2):
-        block, raw_well, raw_x, raw_y = values
+        # AutoCAD lists coordinates as Y, X: the first spreadsheet value is Y.
+        block, raw_well, raw_y, raw_x = values
         if block is None and raw_well is None:
             continue
         block = str(block).strip()
@@ -69,9 +70,6 @@ def read_source(path: Path) -> dict[str, list[dict]]:
             well = well[:-2]
         x, y = float(raw_x), float(raw_y)
         well_type = "PR" if well.startswith("0") else "VR"
-        # In the source these 24 injection points are the only group with reversed axes.
-        if block == "1-16-1-1" and well_type == "VR" and x > 90_000 and y < 90_000:
-            x, y = y, x
         duplicates[(block, well)] += 1
         stored_well = well if duplicates[(block, well)] == 1 else f"{well}-{duplicates[(block, well)]}"
         blocks[block].append({

@@ -17,10 +17,14 @@ $env:PYINSTALLER_CONFIG_DIR = Join-Path $projectRoot ".pyinstaller-cache"
 $bundle = Join-Path $projectRoot "dist\UchetPoligon-$version"
 $zip = Join-Path $projectRoot "dist\UchetPoligon-$version.zip"
 
-Write-Host "Installing build tools..."
-& $python -m pip install -r requirements-build.txt
+Write-Host "Checking build tools..."
+& $python -c "import PyInstaller, openpyxl, PyQt6"
 if ($LASTEXITCODE -ne 0) {
-    throw "Could not install build tools."
+    Write-Host "Installing missing build tools..."
+    & $python -m pip --disable-pip-version-check install -r requirements-build.txt
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not install build tools."
+    }
 }
 
 Write-Host "Building UchetPoligon.exe..."

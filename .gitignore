@@ -20,5 +20,7 @@ reports/*.xlsx
 build/
 dist/
 .pyinstaller-cache/
+/build_exe_*.err.log
+/build_exe_*.out.log
 
 bootstrap.ps1
