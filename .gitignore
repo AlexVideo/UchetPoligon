@@ -15,8 +15,12 @@ Draft Spec.txt
 Plan.txt
 reports/*.xlsx
 Журнал_РВР_*.xlsx
+/*.xlsx
+/~$*.xlsx
 build/
 dist/
 .pyinstaller-cache/
+/build_exe_*.err.log
+/build_exe_*.out.log
 
 bootstrap.ps1

@@ -155,14 +155,14 @@ class BlockOverviewService:
                           (SELECT MAX(COALESCE(dr2.pr_counter_curr,0)-COALESCE(dr2.pr_counter_prev_eff,0),0)
                            FROM daily_readings dr2 WHERE dr2.well_id=w.id
                            ORDER BY dr2.date DESC,dr2.id DESC LIMIT 1) last_volume,
-                          (SELECT ma.metal_gpl FROM metal_analyses ma
-                           WHERE ma.well_id=w.id AND ma.metal_gpl IS NOT NULL
+                          (SELECT ma.metal_mg_l FROM metal_analyses ma
+                           WHERE ma.well_id=w.id AND ma.metal_mg_l IS NOT NULL
                            ORDER BY ma.date DESC,ma.id DESC LIMIT 1) metal,
                           (SELECT ma.ph FROM metal_analyses ma
                            WHERE ma.well_id=w.id AND ma.ph IS NOT NULL
                            ORDER BY ma.date DESC,ma.id DESC LIMIT 1) ph,
                           (SELECT ma.date FROM metal_analyses ma
-                           WHERE ma.well_id=w.id AND ma.metal_gpl IS NOT NULL
+                           WHERE ma.well_id=w.id AND ma.metal_mg_l IS NOT NULL
                            ORDER BY ma.date DESC,ma.id DESC LIMIT 1) analysis_date
                    FROM wells w LEFT JOIN daily_readings dr ON dr.well_id=w.id
                    WHERE w.block_id=? AND w.status='active'

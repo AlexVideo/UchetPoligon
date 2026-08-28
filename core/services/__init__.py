@@ -6,6 +6,8 @@ from .mode import ModeService
 from .pipeline import PipelineService
 from .dashboard import DashboardService
 from .rvr import RvrService
+from .balance import BalanceService
+from .diagnostics import DiagnosticService
 
 __all__ = [
     "ReadingsService",
@@ -14,4 +16,6 @@ __all__ = [
     "PipelineService",
     "DashboardService",
     "RvrService",
+    "BalanceService",
+    "DiagnosticService",
 ]

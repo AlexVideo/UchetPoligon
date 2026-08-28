@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import date
 
 from core.db.dao import Database, ValidationError
@@ -16,6 +17,15 @@ class StructureService:
         "cell": ("vl_cells", "vl_cell_id"),
         "site": ("production_sites", "site_id"),
     }
+
+    BULK_WELL_FIELDS = (
+        ("coord_y", "Y"),
+        ("coord_x", "X"),
+        ("coord_z", "Z"),
+        ("depth_m", "глубина"),
+        ("filter_from_m", "верх фильтра"),
+        ("filter_to_m", "низ фильтра"),
+    )
 
     def __init__(self, db: Database):
         self.db = db
@@ -191,7 +201,7 @@ class StructureService:
                 """
                 SELECT w.id,w.well_no,
                        COALESCE(NULLIF(w.current_mode,''),w.type) AS mode,
-                       w.diameter_mm,w.filter_from_m,w.filter_to_m,
+                       w.diameter_mm,w.depth_m,w.filter_from_m,w.filter_to_m,
                        w.coord_x,w.coord_y,w.coord_z,
                        vp.id AS vr_pipeline_id,vp.name AS vr_pipeline_name
                 FROM wells w
@@ -220,6 +230,7 @@ class StructureService:
         filter_to_m: float | None = None, coord_x: float | None = None,
         coord_y: float | None = None, coord_z: float | None = None,
         coord_sys: str | None = None, vr_pipeline_id: int | None = None,
+        depth_m: float | None = None,
     ) -> int:
         well_no = (well_no or "").strip()
         mode = (mode or "").upper()
@@ -231,13 +242,13 @@ class StructureService:
             well_id = int(con.execute(
                 """
                 INSERT INTO wells(
-                    block_id,well_no,type,current_mode,diameter_mm,
+                    block_id,well_no,type,current_mode,diameter_mm,depth_m,
                     filter_from_m,filter_to_m,coord_x,coord_y,coord_z,
                     coord_sys,status
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,'active')
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'active')
                 """,
                 (
-                    block_id,well_no,mode,mode,diameter_mm,filter_from_m,
+                    block_id,well_no,mode,mode,diameter_mm,depth_m,filter_from_m,
                     filter_to_m,coord_x,coord_y,coord_z,None,
                 ),
             ).lastrowid)
@@ -255,7 +266,7 @@ class StructureService:
         self, well_id: int, diameter_mm: float | None,
         filter_from_m: float | None, filter_to_m: float | None,
         coord_x: float | None, coord_y: float | None, coord_z: float | None,
-        _coord_sys: str | None = None,
+        _coord_sys: str | None = None, depth_m: float | None = None,
     ) -> None:
         if (
             filter_from_m is not None and filter_to_m is not None
@@ -265,14 +276,286 @@ class StructureService:
         with self.db.connect() as con:
             con.execute(
                 """
-                UPDATE wells SET diameter_mm=?,filter_from_m=?,filter_to_m=?,
+                UPDATE wells SET diameter_mm=?,depth_m=?,filter_from_m=?,filter_to_m=?,
                     coord_x=?,coord_y=?,coord_z=?,coord_sys=NULL WHERE id=?
                 """,
                 (
-                    diameter_mm,filter_from_m,filter_to_m,coord_x,coord_y,
+                    diameter_mm,depth_m,filter_from_m,filter_to_m,coord_x,coord_y,
                     coord_z,well_id,
                 ),
             )
+
+    @staticmethod
+    def parse_bulk_well_table(text: str) -> list[dict]:
+        """Parse tab-separated rows copied from Excel in AutoCAD Y, X order."""
+        rows: list[dict] = []
+        source_lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        for source_row, line in enumerate(source_lines, 1):
+            if not line.strip():
+                continue
+            cells = [cell.strip() for cell in line.split("\t")]
+            if not rows and len(cells) >= 2:
+                first, second = cells[0].casefold(), cells[1].casefold()
+                if "блок" in first and "скваж" in second:
+                    continue
+            if len(cells) > 8 and any(cell for cell in cells[8:]):
+                raise ValidationError(f"Строка {source_row}: ожидается ровно 8 столбцов")
+            cells += [""] * (8 - len(cells))
+            block_no, well_no = cells[0], cells[1]
+            if not block_no or not well_no:
+                raise ValidationError(
+                    f"Строка {source_row}: блок и скважина должны быть заполнены"
+                )
+
+            def number(value: str, column_name: str) -> float | None:
+                value = value.replace("\u00a0", "").replace(" ", "").replace(",", ".")
+                if not value:
+                    return None
+                try:
+                    result = float(value)
+                except ValueError as error:
+                    raise ValidationError(
+                        f"Строка {source_row}: «{column_name}» должно быть числом"
+                    ) from error
+                if not math.isfinite(result):
+                    raise ValidationError(
+                        f"Строка {source_row}: «{column_name}» должно быть конечным числом"
+                    )
+                return result
+
+            item = {
+                "source_row": source_row,
+                "block_no": block_no,
+                "well_no": well_no,
+                "coord_y": number(cells[2], "Y"),
+                "coord_x": number(cells[3], "X"),
+                "coord_z": number(cells[4], "Z"),
+                "depth_m": number(cells[5], "глубина"),
+                "filter_from_m": number(cells[6], "верх фильтра"),
+                "filter_to_m": number(cells[7], "низ фильтра"),
+            }
+            for key in ("depth_m", "filter_from_m", "filter_to_m"):
+                if item[key] is not None and item[key] < 0:
+                    label = dict(StructureService.BULK_WELL_FIELDS)[key]
+                    raise ValidationError(
+                        f"Строка {source_row}: «{label}» не может быть отрицательным"
+                    )
+            rows.append(item)
+        if not rows:
+            raise ValidationError("В таблице нет строк для обработки")
+        return rows
+
+    def preview_bulk_wells(self, rows: list[dict]) -> list[dict]:
+        with self.db.connect() as con:
+            return self._build_bulk_well_plan(con, rows)
+
+    def _build_bulk_well_plan(self, con, rows: list[dict]) -> list[dict]:
+        blocks = {
+            row["block_no"].strip().casefold(): {
+                "id": row["id"], "block_no": row["block_no"], "new": False
+            }
+            for row in con.execute("SELECT id,block_no FROM blocks")
+        }
+        wells = {}
+        for row in con.execute(
+            """SELECT w.id,w.well_no,w.block_id,b.block_no,
+                      w.coord_x,w.coord_y,w.coord_z,w.depth_m,
+                      w.filter_from_m,w.filter_to_m
+               FROM wells w JOIN blocks b ON b.id=w.block_id"""
+        ):
+            wells[(row["block_no"].strip().casefold(), row["well_no"].strip().casefold())] = {
+                **row, "new": False
+            }
+
+        plan: list[dict] = []
+        for source in rows:
+            block_key = source["block_no"].strip().casefold()
+            well_key = (block_key, source["well_no"].strip().casefold())
+            block = blocks.get(block_key)
+            create_block = block is None
+            if create_block:
+                block = {"id": None, "block_no": source["block_no"].strip(), "new": True}
+                blocks[block_key] = block
+
+            well = wells.get(well_key)
+            create_well = well is None
+            updates = {}
+            if create_well:
+                mode = "PR" if source["well_no"].strip().startswith("0") else "VR"
+                well = {
+                    "id": None,
+                    "well_no": source["well_no"].strip(),
+                    "block_id": block["id"],
+                    "block_no": block["block_no"],
+                    "new": True,
+                    **{key: source[key] for key, _label in self.BULK_WELL_FIELDS},
+                }
+                wells[well_key] = well
+                updates = {
+                    key: source[key]
+                    for key, _label in self.BULK_WELL_FIELDS
+                    if source[key] is not None
+                }
+            else:
+                mode = None
+                for key, _label in self.BULK_WELL_FIELDS:
+                    if well.get(key) is None and source[key] is not None:
+                        updates[key] = source[key]
+                        well[key] = source[key]
+
+            effective_top = well.get("filter_from_m")
+            effective_bottom = well.get("filter_to_m")
+            if (
+                effective_top is not None and effective_bottom is not None
+                and effective_top > effective_bottom
+            ):
+                raise ValidationError(
+                    f"Строка {source['source_row']}: верх фильтра не может быть ниже низа"
+                )
+
+            labels = [label for key, label in self.BULK_WELL_FIELDS if key in updates]
+            messages = []
+            if create_block:
+                messages.append("будет создан блок")
+            if create_well:
+                messages.append(f"будет добавлена скважина {mode}")
+                if labels:
+                    messages.append("данные: " + ", ".join(labels))
+            elif labels:
+                messages.append("будут дополнены: " + ", ".join(labels))
+            if not messages:
+                messages.append("без изменений")
+            plan.append({
+                "source": source,
+                "block_key": block_key,
+                "well_key": well_key,
+                "create_block": create_block,
+                "create_well": create_well,
+                "mode": mode,
+                "updates": updates,
+                "message": "; ".join(messages),
+            })
+        return plan
+
+    @staticmethod
+    def _create_default_collectors(con, block_id: int, count: int = 2) -> None:
+        for number in range(1, count + 1):
+            vr = con.execute(
+                "SELECT id FROM vr_pipelines WHERE block_id=? AND pipeline_no=?",
+                (block_id, number),
+            ).fetchone()
+            if vr:
+                vr_id = vr["id"]
+                con.execute("UPDATE vr_pipelines SET is_active=1 WHERE id=?", (vr_id,))
+            else:
+                vr_id = con.execute(
+                    """INSERT INTO vr_pipelines(block_id,pipeline_no,name,is_active)
+                       VALUES (?,?,?,1)""",
+                    (block_id, number, f"ВР-{number}"),
+                ).lastrowid
+            acid = con.execute(
+                "SELECT id FROM acid_pipelines WHERE block_id=? AND pipeline_no=?",
+                (block_id, number),
+            ).fetchone()
+            if acid:
+                con.execute(
+                    "UPDATE acid_pipelines SET is_active=1,vr_pipeline_id=? WHERE id=?",
+                    (vr_id, acid["id"]),
+                )
+            else:
+                con.execute(
+                    """INSERT INTO acid_pipelines(
+                           block_id,pipeline_no,vr_pipeline_id,name,is_active
+                       ) VALUES (?,?,?,?,1)""",
+                    (block_id, number, vr_id, f"К-{number}"),
+                )
+        con.execute(
+            """UPDATE blocks
+               SET vr_pipelines_count=MAX(COALESCE(vr_pipelines_count,0),?),
+                   acid_pipelines_count=MAX(COALESCE(acid_pipelines_count,0),?)
+               WHERE id=?""",
+            (count, count, block_id),
+        )
+
+    def apply_bulk_wells(self, rows: list[dict]) -> dict:
+        with self.db.connect() as con:
+            plan = self._build_bulk_well_plan(con, rows)
+            block_ids = {
+                row["block_no"].strip().casefold(): row["id"]
+                for row in con.execute("SELECT id,block_no FROM blocks")
+            }
+            well_ids = {
+                (row["block_no"].strip().casefold(), row["well_no"].strip().casefold()): row["id"]
+                for row in con.execute(
+                    """SELECT w.id,w.well_no,b.block_no
+                       FROM wells w JOIN blocks b ON b.id=w.block_id"""
+                )
+            }
+            result = {"blocks": 0, "wells": 0, "fields": 0, "unchanged": 0}
+            for item in plan:
+                source = item["source"]
+                if item["create_block"]:
+                    block_id = int(con.execute(
+                        """INSERT INTO blocks(
+                               block_no,vr_pipelines_count,acid_pipelines_count,
+                               status,dashboard_order
+                           ) VALUES (?,?,?,'active',
+                               (SELECT COALESCE(MAX(dashboard_order),0)+1 FROM blocks))""",
+                        (source["block_no"].strip(), 2, 2),
+                    ).lastrowid)
+                    self._create_default_collectors(con, block_id)
+                    block_ids[item["block_key"]] = block_id
+                    result["blocks"] += 1
+                block_id = block_ids[item["block_key"]]
+
+                if item["create_well"]:
+                    values = item["updates"]
+                    well_id = int(con.execute(
+                        """INSERT INTO wells(
+                               block_id,well_no,type,current_mode,coord_x,coord_y,
+                               coord_z,depth_m,filter_from_m,filter_to_m,status
+                           ) VALUES (?,?,?,?,?,?,?,?,?,?,'active')""",
+                        (
+                            block_id, source["well_no"].strip(), item["mode"], item["mode"],
+                            values.get("coord_x"), values.get("coord_y"),
+                            values.get("coord_z"), values.get("depth_m"),
+                            values.get("filter_from_m"), values.get("filter_to_m"),
+                        ),
+                    ).lastrowid)
+                    vr_pipeline_id = None
+                    if item["mode"] == "VR":
+                        pipeline = con.execute(
+                            """SELECT id FROM vr_pipelines
+                               WHERE block_id=? AND is_active=1 ORDER BY pipeline_no LIMIT 1""",
+                            (block_id,),
+                        ).fetchone()
+                        if pipeline is None:
+                            self._create_default_collectors(con, block_id)
+                            pipeline = con.execute(
+                                """SELECT id FROM vr_pipelines
+                                   WHERE block_id=? AND is_active=1 ORDER BY pipeline_no LIMIT 1""",
+                                (block_id,),
+                            ).fetchone()
+                        vr_pipeline_id = pipeline["id"]
+                    con.execute(
+                        """INSERT INTO well_pipeline_connections(
+                               well_id,vr_pipeline_id,connection_date,mode
+                           ) VALUES (?,?,?,?)""",
+                        (well_id, vr_pipeline_id, date.today().isoformat(), item["mode"]),
+                    )
+                    well_ids[item["well_key"]] = well_id
+                    result["wells"] += 1
+                    result["fields"] += len(values)
+                elif item["updates"]:
+                    assignments = ",".join(f"{key}=?" for key in item["updates"])
+                    con.execute(
+                        f"UPDATE wells SET {assignments} WHERE id=?",
+                        (*item["updates"].values(), well_ids[item["well_key"]]),
+                    )
+                    result["fields"] += len(item["updates"])
+                else:
+                    result["unchanged"] += 1
+            return result
 
     def delete_well(self, well_id: int) -> None:
         with self.db.connect() as con:

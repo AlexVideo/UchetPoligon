@@ -90,7 +90,7 @@ class AnalysisService:
             cursor = con.execute(
                 """
                 INSERT INTO metal_analyses(
-                    date,block_id,well_id,metal_gpl,ph,sample_no,lab_name,note
+                    date,block_id,well_id,metal_mg_l,ph,sample_no,lab_name,note
                 ) VALUES (?,?,?,?,?,?,?,?)
                 """,
                 (
@@ -134,7 +134,7 @@ class AnalysisService:
             return list(con.execute(
                 f"""
                 SELECT ma.id,substr(ma.date,1,10) AS date,ma.block_id,ma.well_id,
-                       ma.metal_gpl AS metal_mg_l,ma.ph,ma.sample_no,ma.lab_name,ma.note,
+                       ma.metal_mg_l AS metal_mg_l,ma.ph,ma.sample_no,ma.lab_name,ma.note,
                        b.block_no,w.well_no
                 FROM metal_analyses ma
                 JOIN blocks b ON b.id=ma.block_id
@@ -150,11 +150,11 @@ class AnalysisService:
         with self.db.connect() as con:
             return con.execute(
                 """
-                SELECT id,substr(date,1,10) AS date,metal_gpl AS metal_mg_l,well_id
+                SELECT id,substr(date,1,10) AS date,metal_mg_l AS metal_mg_l,well_id
                 FROM metal_analyses
                 WHERE block_id=? AND (well_id IS NULL OR well_id=?)
                   AND substr(date,1,10)<=?
-                  AND metal_gpl IS NOT NULL
+                  AND metal_mg_l IS NOT NULL
                 ORDER BY substr(date,1,10) DESC,
                          CASE WHEN well_id=? THEN 1 ELSE 0 END DESC,
                          id DESC

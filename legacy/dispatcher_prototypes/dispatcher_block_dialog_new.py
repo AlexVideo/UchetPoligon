@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 """
 Диалог ввода данных по блоку для диспетчера
-Использует обновлённый UI из Qt Designer
+Использует UI, созданный в Qt Designer
 """
 
 import sys
 from pathlib import Path
 from PyQt6.QtWidgets import QDialog, QMessageBox, QTableWidget, QTableWidgetItem, QHeaderView
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QFont
 
 # Добавляем корневую папку в путь
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
-# Импортируем обновлённый UI
+# Импортируем сгенерированный UI
 from vvod_dannih_v_block_ui import Ui_Form
 
 from core.db.dao import Database
 from core.services import PipelineService, AcidService
 
-class DispatcherBlockDialogUI(QDialog, Ui_Form):
+class DispatcherBlockDialogNew(QDialog, Ui_Form):
     """Диалог ввода данных по блоку для диспетчера."""
     
     data_saved = pyqtSignal()  # Сигнал о сохранении данных
@@ -57,18 +58,27 @@ class DispatcherBlockDialogUI(QDialog, Ui_Form):
         self.table_pr = QTableWidget()
         self.table_vr = QTableWidget()
         
-        # Заменяем в layout, сохраняя оригинальную компоновку
+        # Просто заменяем виджеты, сохраняя оригинальную компоновку
+        # Удаляем старые виджеты из их layout
         self.verticalLayout_9.removeWidget(self.tableViewPR)
-        self.verticalLayout_9.addWidget(self.table_pr)
-        self.tableViewPR = self.table_pr
-        
         self.verticalLayout_8.removeWidget(self.tableViewVR)
+        
+        # Добавляем новые виджеты в те же layout
+        self.verticalLayout_9.addWidget(self.table_pr)
         self.verticalLayout_8.addWidget(self.table_vr)
+        
+        # Заменяем ссылки
+        self.tableViewPR = self.table_pr
         self.tableViewVR = self.table_vr
         
         # Устанавливаем размеры таблиц
         self.table_pr.setMinimumHeight(200)
         self.table_vr.setMinimumHeight(200)
+        
+    def create_new_table_layout(self):
+        """Создаёт новый layout для таблиц."""
+        # Этот метод больше не нужен - возвращаемся к оригинальному layout
+        pass
         
     def setup_ui(self):
         """Дополнительная настройка интерфейса."""
@@ -91,6 +101,8 @@ class DispatcherBlockDialogUI(QDialog, Ui_Form):
         
         # Делаем окно фиксированного размера
         self.setFixedSize(1200, 900)
+        
+
         
     def setup_table_headers(self):
         """Настраивает заголовки таблиц."""
@@ -119,6 +131,9 @@ class DispatcherBlockDialogUI(QDialog, Ui_Form):
             
             # Убираем горизонтальный скролл
             table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            
+            # Устанавливаем минимальную ширину колонок
+            table.setMinimumWidth(400)
             
             # Устанавливаем размеры строк
             table.verticalHeader().setDefaultSectionSize(30)
@@ -303,7 +318,7 @@ class DispatcherBlockDialogUI(QDialog, Ui_Form):
                         vr_sum += float(injectivity_item.text())
                     except ValueError:
                         pass
-            self.vr_sum_label.setText(f"{vr_sum:.2f}")
+            self.label_19.setText(f"{vr_sum:.2f}")
             
         except Exception as e:
             print(f"Ошибка расчёта сумм: {e}")

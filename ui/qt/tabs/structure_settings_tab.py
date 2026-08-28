@@ -4,6 +4,7 @@ import json
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -16,6 +17,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QPlainTextEdit,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -68,7 +70,7 @@ class PolygonGeometryDialog(QDialog):
         root.addWidget(help_text)
 
         self.points = QTableWidget(0, 3)
-        self.points.setHorizontalHeaderLabels(("Точка", "X", "Y"))
+        self.points.setHorizontalHeaderLabels(("Точка", "Y", "X"))
         self.points.verticalHeader().setVisible(False)
         self.points.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
@@ -131,8 +133,8 @@ class PolygonGeometryDialog(QDialog):
         number = QTableWidgetItem(str(row + 1))
         number.setFlags(number.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.points.setItem(row, 0, number)
-        self.points.setItem(row, 1, QTableWidgetItem("" if x is None else str(x)))
-        self.points.setItem(row, 2, QTableWidgetItem("" if y is None else str(y)))
+        self.points.setItem(row, 1, QTableWidgetItem("" if y is None else str(y)))
+        self.points.setItem(row, 2, QTableWidgetItem("" if x is None else str(x)))
         self.points.setCurrentCell(row, 1)
 
     def remove_point(self) -> None:
@@ -147,12 +149,12 @@ class PolygonGeometryDialog(QDialog):
     def _validate_and_accept(self) -> None:
         coordinates: list[list[float]] = []
         for row in range(self.points.rowCount()):
-            x_text = (self.points.item(row, 1).text() if self.points.item(row, 1) else "").strip()
-            y_text = (self.points.item(row, 2).text() if self.points.item(row, 2) else "").strip()
+            y_text = (self.points.item(row, 1).text() if self.points.item(row, 1) else "").strip()
+            x_text = (self.points.item(row, 2).text() if self.points.item(row, 2) else "").strip()
             if not x_text and not y_text:
                 continue
             if not x_text or not y_text:
-                self.error.setText(f"У точки {row + 1} должны быть заполнены X и Y")
+                self.error.setText(f"У точки {row + 1} должны быть заполнены Y и X")
                 return
             try:
                 coordinates.append([
@@ -187,6 +189,126 @@ class PolygonGeometryDialog(QDialog):
         return self._geometry
 
 
+class BulkWellImportDialog(QDialog):
+    """Preview and apply tab-separated well data copied from Excel."""
+
+    def __init__(self, service: StructureService, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self.setWindowTitle("Массовое добавление скважин")
+        self.resize(1000, 680)
+        self._rows: list[dict] = []
+
+        root = QVBoxLayout(self)
+        description = QLabel(
+            "Скопируйте строки из Excel и вставьте их ниже. Порядок 8 столбцов: "
+            "Блок | Скважина | Y | X | Z | Глубина, м | Верх фильтра, м | "
+            "Низ фильтра, м. Заголовок можно включить. Пустые ячейки допустимы. "
+            "Заполненные данные существующих скважин не перезаписываются."
+        )
+        description.setWordWrap(True)
+        root.addWidget(description)
+
+        paste_row = QHBoxLayout()
+        paste = QPushButton("Вставить из буфера Excel")
+        paste.clicked.connect(self._paste)
+        check = QPushButton("Проверить и показать изменения")
+        check.clicked.connect(self._preview)
+        paste_row.addWidget(paste)
+        paste_row.addWidget(check)
+        paste_row.addStretch()
+        root.addLayout(paste_row)
+
+        self.source = QPlainTextEdit()
+        self.source.setPlaceholderText(
+            "Блок\tСкважина\tY\tX\tZ\tГлубина\tВерх фильтра\tНиз фильтра"
+        )
+        self.source.setMaximumHeight(210)
+        self.source.textChanged.connect(self._invalidate_preview)
+        root.addWidget(self.source)
+
+        self.summary = QLabel("Сначала вставьте таблицу и нажмите «Проверить».")
+        self.summary.setWordWrap(True)
+        root.addWidget(self.summary)
+
+        self.preview = QTableWidget(0, 4)
+        self.preview.setHorizontalHeaderLabels(("Строка", "Блок", "Скважина", "Что будет сделано"))
+        self.preview.verticalHeader().setVisible(False)
+        self.preview.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.preview.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.preview.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        root.addWidget(self.preview, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.apply_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        self.apply_button.setText("Добавить")
+        self.apply_button.setEnabled(False)
+        buttons.accepted.connect(self._apply)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def _paste(self) -> None:
+        self.source.setPlainText(QApplication.clipboard().text())
+
+    def _invalidate_preview(self) -> None:
+        self._rows = []
+        self.apply_button.setEnabled(False)
+
+    def _preview(self) -> None:
+        try:
+            rows = self.service.parse_bulk_well_table(self.source.toPlainText())
+            plan = self.service.preview_bulk_wells(rows)
+        except Exception as error:
+            self.preview.setRowCount(0)
+            self.summary.setText(f"Ошибка: {error}")
+            self.apply_button.setEnabled(False)
+            return
+        self._rows = rows
+        self.preview.setRowCount(len(plan))
+        for row_index, item in enumerate(plan):
+            source = item["source"]
+            values = (
+                source["source_row"], source["block_no"], source["well_no"],
+                item["message"],
+            )
+            for column, value in enumerate(values):
+                self.preview.setItem(row_index, column, QTableWidgetItem(str(value)))
+        blocks = sum(item["create_block"] for item in plan)
+        wells = sum(item["create_well"] for item in plan)
+        supplements = sum(bool(item["updates"]) and not item["create_well"] for item in plan)
+        unchanged = sum(not item["create_well"] and not item["updates"] for item in plan)
+        self.summary.setText(
+            f"Проверено строк: {len(plan)}. Новых блоков: {blocks}; "
+            f"новых скважин: {wells}; дополнение существующих: {supplements}; "
+            f"без изменений: {unchanged}."
+        )
+        self.apply_button.setEnabled(True)
+
+    def _apply(self) -> None:
+        if not self._rows:
+            return
+        try:
+            result = self.service.apply_bulk_wells(self._rows)
+        except Exception as error:
+            QMessageBox.critical(self, "Ошибка массового добавления", str(error))
+            return
+        QMessageBox.information(
+            self,
+            "Массовое добавление завершено",
+            f"Добавлено блоков: {result['blocks']}\n"
+            f"Добавлено скважин: {result['wells']}\n"
+            f"Дополнено полей: {result['fields']}\n"
+            f"Строк без изменений: {result['unchanged']}",
+        )
+        self.accept()
+
+
 class WellPropertiesDialog(QDialog):
     def __init__(self, collectors: list[dict], well: dict | None = None, parent=None):
         super().__init__(parent)
@@ -204,6 +326,7 @@ class WellPropertiesDialog(QDialog):
             if well and item["id"] == well.get("vr_pipeline_id"):
                 self.collector.setCurrentIndex(self.collector.count() - 1)
         self.diameter = QLineEdit(self._text(well, "diameter_mm"))
+        self.depth = QLineEdit(self._text(well, "depth_m"))
         self.filter_from = QLineEdit(self._text(well, "filter_from_m"))
         self.filter_to = QLineEdit(self._text(well, "filter_to_m"))
         self.coord_x = QLineEdit(self._text(well, "coord_x"))
@@ -212,8 +335,9 @@ class WellPropertiesDialog(QDialog):
         for label, widget in (
             ("Наименование *", self.name), ("Тип *", self.mode),
             ("Коллектор ВР", self.collector), ("Диаметр, мм", self.diameter),
+            ("Глубина от поверхности, м", self.depth),
             ("Фильтр от, м", self.filter_from), ("Фильтр до, м", self.filter_to),
-            ("Координата X", self.coord_x), ("Координата Y", self.coord_y),
+            ("Координата Y", self.coord_y), ("Координата X", self.coord_x),
             ("Отметка Z", self.coord_z),
         ):
             form.addRow(label, widget)
@@ -245,6 +369,7 @@ class WellPropertiesDialog(QDialog):
             "mode": "VR" if self.mode.currentText() == "ВР" else "PR",
             "vr_pipeline_id": self.collector.currentData(),
             "diameter_mm": self._number(self.diameter),
+            "depth_m": self._number(self.depth),
             "filter_from_m": self._number(self.filter_from),
             "filter_to_m": self._number(self.filter_to),
             "coord_x": self._number(self.coord_x),
@@ -408,11 +533,11 @@ class StructureSettingsTab(QWidget):
 
         wells_group = QGroupBox("Скважины выбранного блока")
         wells_layout = QVBoxLayout(wells_group)
-        self.wells_table = QTableWidget(0, 9)
+        self.wells_table = QTableWidget(0, 10)
         self.wells_table.setHorizontalHeaderLabels(
             (
                 "Скважина", "Тип", "Коллектор ВР", "Диаметр, мм",
-                "Фильтр от, м", "Фильтр до, м", "X", "Y", "Z",
+                "Глубина, м", "Фильтр от, м", "Фильтр до, м", "Y", "X", "Z",
             )
         )
         self.wells_table.verticalHeader().setVisible(False)
@@ -425,6 +550,7 @@ class StructureSettingsTab(QWidget):
         well_actions = QHBoxLayout()
         for text, handler in (
             ("Добавить скважину", self.add_well),
+            ("Массовое добавление", self.bulk_add_wells),
             ("Свойства", self.edit_well),
             ("Удалить", self.delete_well),
             ("Порядок ПР в списках", lambda: self.edit_dropdown_order("PR")),
@@ -633,8 +759,9 @@ class StructureSettingsTab(QWidget):
             values = (
                 well["well_no"], "ВР" if well["mode"] == "VR" else "ПР",
                 well.get("vr_pipeline_name") or "—", well.get("diameter_mm"),
+                well.get("depth_m"),
                 well.get("filter_from_m"), well.get("filter_to_m"),
-                well.get("coord_x"), well.get("coord_y"), well.get("coord_z"),
+                well.get("coord_y"), well.get("coord_x"), well.get("coord_z"),
             )
             for column, value in enumerate(values):
                 self.wells_table.setItem(
@@ -676,6 +803,12 @@ class StructureSettingsTab(QWidget):
         self.refresh()
         self.data_changed.emit()
 
+    def bulk_add_wells(self) -> None:
+        dialog = BulkWellImportDialog(self.service, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.refresh()
+            self.data_changed.emit()
+
     def edit_well(self) -> None:
         block = self._selected_block()
         well = self._selected_well()
@@ -691,7 +824,7 @@ class StructureSettingsTab(QWidget):
             self.service.update_well(
                 well["id"], values["diameter_mm"], values["filter_from_m"],
                 values["filter_to_m"], values["coord_x"], values["coord_y"],
-                values["coord_z"],
+                values["coord_z"], depth_m=values["depth_m"],
             )
         except Exception as error:
             QMessageBox.critical(self, "Ошибка", str(error))
